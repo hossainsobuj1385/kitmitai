@@ -1,0 +1,71 @@
+{
+  "entities": {
+    "ProviderConfig": {
+      "title": "ProviderConfig",
+      "description": "User-configured AI API provider (unlimited providers per user) with priority ordering and active toggle.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID owning this provider config." },
+        "name": { "type": "string", "description": "Display name of the AI provider (1-60 chars)." },
+        "providerType": {
+          "type": "string",
+          "enum": ["FIREBASE_AI", "OPENAI_COMPATIBLE", "GEMINI_REST"],
+          "description": "API protocol type."
+        },
+        "baseUrl": { "type": "string", "description": "Base URL for REST providers (empty for built-in FIREBASE_AI)." },
+        "apiKey": { "type": "string", "description": "Provider API key (empty for built-in FIREBASE_AI)." },
+        "modelName": { "type": "string", "description": "Model identifier to invoke." },
+        "priority": { "type": "integer", "description": "Priority order from 1 (highest) to 1000." },
+        "active": { "type": "boolean", "description": "Whether the provider participates in Auto-Switch fallback." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when updated (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "name", "providerType", "baseUrl", "apiKey", "modelName", "priority", "active", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A persistent conversation session belonging to the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID owning this session." },
+        "title": { "type": "string", "description": "Short session title derived from prompt or user edit." },
+        "lastMessagePreview": { "type": "string", "description": "Short preview of the latest message." },
+        "lastModelUsed": { "type": "string", "description": "Name of the last AI model that responded." },
+        "messageCount": { "type": "integer", "description": "Total number of messages in this session." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when last updated." }
+      },
+      "required": ["userId", "title", "lastMessagePreview", "lastModelUsed", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An individual message inside a chat session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID." },
+        "sessionId": { "type": "string", "description": "Parent session document ID." },
+        "role": { "type": "string", "enum": ["user", "assistant"], "description": "Message sender role." },
+        "content": { "type": "string", "description": "Markdown text body of the message." },
+        "providerName": { "type": "string", "description": "Provider name that answered (empty for user)." },
+        "modelUsed": { "type": "string", "description": "Model name that answered (empty for user)." },
+        "fallbackNote": { "type": "string", "description": "Optional note when smart auto-switching fell back from another provider." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp when created." }
+      },
+      "required": ["userId", "sessionId", "role", "content", "providerName", "modelUsed", "fallbackNote", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/providers/{providerId}": {
+      "schema": { "$ref": "#/entities/ProviderConfig" },
+      "description": "User-scoped AI provider configurations (unlimited)."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ChatSession" },
+      "description": "User-scoped AI chat sessions."
+    },
+    "/users/{userId}/sessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a user's chat session."
+    }
+  }
+}

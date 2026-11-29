@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">KitMit AI</string>
+    <string name="tagline_subtitle">Personal Multi-AI Assistant • 100% Free Tier Ready</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="sign_out">Sign out</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_api_settings">API Settings</string>
+    <string name="new_chat">New Chat</string>
+    <string name="chat_history">Chat History</string>
+    <string name="auto_switch_smart">Auto-Switch (Smart)</string>
+    <string name="export_chat_pdf">Export Chat PDF</string>
+    <string name="export_pdf">Export PDF</string>
+    <string name="copy_code">Copy Code</string>
+    <string name="copied">Copied!</string>
+    <string name="copy_message">Copy Message</string>
+    <string name="send_message">Send message</string>
+    <string name="add_provider">Add AI Provider</string>
+    <string name="edit_provider">Edit AI Provider</string>
+    <string name="delete_provider">Delete provider</string>
+    <string name="message_placeholder">Ask anything or paste code…</string>
+    <string name="free_tier_badge">FREE READY</string>
+</resources>

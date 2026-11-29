@@ -1,0 +1,6 @@
+{
+  "name": "KitMit AI",
+  "description": "Personal Multi-AI Assistant with smart fallback switching across up to 10 free AI providers, code syntax highlighting, chat history, and PDF export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

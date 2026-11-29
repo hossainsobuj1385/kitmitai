@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidProviderConfig(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.providerType in ['FIREBASE_AI', 'OPENAI_COMPATIBLE', 'GEMINI_REST'] &&
+             data.baseUrl is string && data.baseUrl.size() <= 300 &&
+             data.apiKey is string && data.apiKey.size() <= 300 &&
+             data.modelName is string && data.modelName.size() >= 1 && data.modelName.size() <= 120 &&
+             data.priority is int && data.priority >= 1 && data.priority <= 1000 &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatSession(data) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240 &&
+             data.lastModelUsed is string && data.lastModelUsed.size() <= 120 &&
+             data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data, expectedSessionId) {
+      return data.userId is string && data.userId == request.auth.uid &&
+             data.sessionId is string && data.sessionId == expectedSessionId &&
+             data.role in ['user', 'assistant'] &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 100000 &&
+             data.providerName is string && data.providerName.size() <= 60 &&
+             data.modelUsed is string && data.modelUsed.size() <= 120 &&
+             data.fallbackNote is string && data.fallbackNote.size() <= 300 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId}/providers/{providerId} {
+      allow get: if isOwner(userId) && isValidId(providerId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(providerId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'providerType', 'baseUrl', 'apiKey', 'modelName', 'priority', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'providerType', 'baseUrl', 'apiKey', 'modelName', 'priority', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidProviderConfig(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(providerId) &&
+                       isValidProviderConfig(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'providerType', 'baseUrl', 'apiKey', 'modelName', 'priority', 'active', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(providerId);
+    }
+
+    match /users/{userId}/sessions/{sessionId} {
+      allow get: if isOwner(userId) && isValidId(sessionId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'lastMessagePreview', 'lastModelUsed', 'messageCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'lastMessagePreview', 'lastModelUsed', 'messageCount', 'createdAt', 'updatedAt']) &&
+                       isValidChatSession(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(sessionId) &&
+                       isValidChatSession(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessagePreview', 'lastModelUsed', 'messageCount', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(sessionId);
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+        allow list: if isOwner(userId) && isValidId(sessionId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll(['userId', 'sessionId', 'role', 'content', 'providerName', 'modelUsed', 'fallbackNote', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'sessionId', 'role', 'content', 'providerName', 'modelUsed', 'fallbackNote', 'createdAt']) &&
+                         isValidChatMessage(incoming(), sessionId) &&
+                         existsAfter(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId));
+
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(messageId);
+      }
+    }
+  }
+}
