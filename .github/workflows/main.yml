@@ -20,12 +20,33 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Accept Android licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Install Android SDK packages
+      - name: Locate Android SDK
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+
+      - name: Find SDK Manager
+        run: |
+          SDK_DIR="/usr/local/lib/android/sdk"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -type f -name sdkmanager | head -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> $GITHUB_ENV
+          echo "$(dirname "$SDKMANAGER")" >> $GITHUB_PATH
+
+      - name: Accept Android licenses
+        run: yes | "$SDKMANAGER" --sdk_root=/usr/local/lib/android/sdk --licenses || true
+
+      - name: Install Android packages
+        run: |
+          "$SDKMANAGER" --sdk_root=/usr/local/lib/android/sdk \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "platform-tools"
 
       - name: Install Gradle
         run: |
@@ -33,7 +54,7 @@ jobs:
           unzip -q gradle-8.13-bin.zip
           echo "$PWD/gradle-8.13/bin" >> $GITHUB_PATH
 
-      - name: Build Debug APK
+      - name: Build APK
         run: gradle assembleDebug
 
       - name: Upload APK
