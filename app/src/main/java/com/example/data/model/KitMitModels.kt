@@ -65,6 +65,22 @@ data class ChatMessage(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+enum class ConnectionStatus(val label: String) {
+    UNTESTED("Untested"),
+    TESTING("Testing…"),
+    CONNECTED("Connected"),
+    FAILED("Failed")
+}
+
+data class ProviderConnectionState(
+    val status: ConnectionStatus = ConnectionStatus.UNTESTED,
+    val message: String = "",
+    val activeModel: String = "",
+    val discoveredModels: List<String> = emptyList(),
+    val statusCode: Int? = null,
+    val lastTestedAtMillis: Long = 0L
+)
+
 data class FreeProviderPreset(
     val title: String,
     val badge: String,
@@ -78,13 +94,22 @@ data class FreeProviderPreset(
 object FreeProviderPresets {
     val all = listOf(
         FreeProviderPreset(
-            title = "Gemini (Account)",
+            title = "Gemini",
             badge = "FREE KEY",
-            providerName = "Gemini 1",
+            providerName = "Gemini",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/",
+            modelName = "",
+            freeTierNote = "Official Gemini OpenAI-compatible endpoint. Enter your Gemini API key from aistudio.google.com/apikey — model is auto-detected."
+        ),
+        FreeProviderPreset(
+            title = "Gemini (Native REST)",
+            badge = "MULTI-SLOT",
+            providerName = "Gemini Native",
             providerType = ProviderType.GEMINI_REST,
             baseUrl = "https://generativelanguage.googleapis.com/v1beta",
-            modelName = "gemini-2.5-flash",
-            freeTierNote = "Add multiple slots (Gemini 1, Gemini 2...) using separate Google AI Studio accounts (aistudio.google.com/apikey) for automatic quota rotation."
+            modelName = "",
+            freeTierNote = "Add multiple Gemini slots using separate keys for automatic quota rotation."
         ),
         FreeProviderPreset(
             title = "ChatGPT (OpenAI)",
@@ -92,43 +117,52 @@ object FreeProviderPresets {
             providerName = "ChatGPT",
             providerType = ProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://api.openai.com/v1",
-            modelName = "gpt-4o-mini",
-            freeTierNote = "Use your OpenAI API key from platform.openai.com to brainstorm ideas with ChatGPT."
+            modelName = "",
+            freeTierNote = "Use your OpenAI API key from platform.openai.com — model is selected automatically."
         ),
         FreeProviderPreset(
             title = "Groq (Free Tier)",
             badge = "FREE API KEY",
-            providerName = "Groq Llama 3.3",
+            providerName = "Groq",
             providerType = ProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://api.groq.com/openai/v1",
-            modelName = "llama-3.3-70b-versatile",
-            freeTierNote = "100% free fast API key from console.groq.com. Great for step-by-step idea drafting."
+            modelName = "",
+            freeTierNote = "100% free fast API key from console.groq.com. Model is auto-discovered."
         ),
         FreeProviderPreset(
             title = "OpenRouter (:free)",
             badge = "FREE MODELS",
-            providerName = "OpenRouter Free",
+            providerName = "OpenRouter",
             providerType = ProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://openrouter.ai/api/v1",
-            modelName = "meta-llama/llama-3.3-70b-instruct:free",
+            modelName = "",
             freeTierNote = "Use any :free model on openrouter.ai/keys without adding credit."
         ),
         FreeProviderPreset(
             title = "Mistral (Free Tier)",
             badge = "FREE API KEY",
-            providerName = "Mistral Free",
+            providerName = "Mistral",
             providerType = ProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://api.mistral.ai/v1",
-            modelName = "mistral-small-latest",
+            modelName = "",
             freeTierNote = "Free experiment tier API key from console.mistral.ai."
+        ),
+        FreeProviderPreset(
+            title = "Claude (Anthropic)",
+            badge = "NATIVE API",
+            providerName = "Claude",
+            providerType = ProviderType.OPENAI_COMPATIBLE,
+            baseUrl = "https://api.anthropic.com/v1",
+            modelName = "",
+            freeTierNote = "Automatically adapts to Anthropic's native Messages API."
         ),
         FreeProviderPreset(
             title = "HuggingFace Free",
             badge = "FREE TOKEN",
-            providerName = "HuggingFace Qwen",
+            providerName = "HuggingFace",
             providerType = ProviderType.OPENAI_COMPATIBLE,
             baseUrl = "https://router.huggingface.co/v1",
-            modelName = "Qwen/Qwen2.5-72B-Instruct",
+            modelName = "",
             freeTierNote = "Free read token from huggingface.co/settings/tokens."
         ),
         FreeProviderPreset(

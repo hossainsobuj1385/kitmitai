@@ -1,5 +1,8 @@
 package com.example.ui.chat
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +37,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -928,6 +933,9 @@ fun ChatScreen(
                                                     }.onFailure { err ->
                                                         exportFeedback = err.localizedMessage ?: "PDF export failed"
                                                     }
+                                                },
+                                                onCopiedFeedback = { feedback ->
+                                                    exportFeedback = feedback
                                                 }
                                             )
                                         }
@@ -1672,14 +1680,16 @@ private fun ExportOptionCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MessageBubbleCard(
+fun MessageBubbleCard(
     message: ChatMessage,
     onUseAsFinalPrompt: (String) -> Unit,
     onDownloadCode: (suggestedFileName: String, code: String) -> Unit,
     onRunWebApp: (title: String, html: String) -> Unit,
-    onExportPdf: () -> Unit
+    onExportPdf: () -> Unit,
+    onCopiedFeedback: ((String) -> Unit)? = null
 ) {
     val isUser = message.role == "user"
+    val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     var copiedFull by remember { mutableStateOf(false) }
 
@@ -1688,6 +1698,16 @@ private fun MessageBubbleCard(
             delay(1800)
             copiedFull = false
         }
+    }
+
+    fun copyMessageText(rawText: String) {
+        clipboardManager.setText(AnnotatedString(rawText))
+        runCatching {
+            val sysClipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            sysClipboard?.setPrimaryClip(ClipData.newPlainText("KitMit AI Message", rawText))
+        }
+        copiedFull = true
+        onCopiedFeedback?.invoke("Copied")
     }
 
     Column(
@@ -1722,11 +1742,41 @@ private fun MessageBubbleCard(
                             )
                         }
                     }
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
+                    SelectionContainer {
+                        Text(
+                            text = message.content,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.testTag("user_message_text_${message.id}")
+                        )
+                    }
+                }
+            }
+
+            DisableSelection {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    TextButton(
+                        onClick = { copyMessageText(message.content) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("copy_user_message_${message.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (copiedFull) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy User Message",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (copiedFull) "Copied" else "Copy",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                 }
             }
         } else {
@@ -1747,123 +1797,127 @@ private fun MessageBubbleCard(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    MarkdownMessageContent(
-                        markdown = message.content,
-                        textColor = MaterialTheme.colorScheme.onSurface,
-                        onDownloadCode = onDownloadCode,
-                        onRunWebApp = onRunWebApp
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-                    // Model attribution badge + action buttons
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                val badgeLabel = listOf(message.providerName, message.modelUsed)
-                                    .filter { it.isNotBlank() }
-                                    .joinToString(" • ")
-                                    .ifBlank { "KitMit AI" }
-                                Text(
-                                    text = badgeLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 170.dp)
-                                )
-                            }
-                        }
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = { onUseAsFinalPrompt(message.content) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("send_to_final_prompt_${message.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Bolt,
-                                    contentDescription = "Load into Final Prompt Cloud AI",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = "To Final AI →",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-
-                            TextButton(
-                                onClick = {
-                                    clipboardManager.setText(AnnotatedString(message.content))
-                                    copiedFull = true
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("copy_full_message_${message.id}")
-                            ) {
-                                Icon(
-                                    imageVector = if (copiedFull) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                    contentDescription = "Copy Full Message",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = if (copiedFull) "Copied" else "Copy",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-
-                            TextButton(
-                                onClick = onExportPdf,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("export_response_pdf_${message.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PictureAsPdf,
-                                    contentDescription = "Export response to PDF",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = "PDF",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                        }
+                    SelectionContainer {
+                        MarkdownMessageContent(
+                            markdown = message.content,
+                            textColor = MaterialTheme.colorScheme.onSurface,
+                            onDownloadCode = onDownloadCode,
+                            onRunWebApp = onRunWebApp,
+                            modifier = Modifier.testTag("ai_message_selectable_${message.id}")
+                        )
                     }
 
-                    if (message.fallbackNote.isNotBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                    DisableSelection {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                        // Model attribution badge + action buttons isolated from text selection
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = message.fallbackNote,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    val badgeLabel = listOf(message.providerName, message.modelUsed)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" • ")
+                                        .ifBlank { "KitMit AI" }
+                                    Text(
+                                        text = badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 185.dp)
+                                    )
+                                }
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = { onUseAsFinalPrompt(message.content) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("send_to_final_prompt_${message.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Bolt,
+                                        contentDescription = "Load into Final Prompt Cloud AI",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = "To Final AI →",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                TextButton(
+                                    onClick = { copyMessageText(message.content) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("copy_full_message_${message.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (copiedFull) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy Full Message",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = if (copiedFull) "Copied" else "Copy",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+
+                                TextButton(
+                                    onClick = onExportPdf,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("export_response_pdf_${message.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureAsPdf,
+                                        contentDescription = "Export response to PDF",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = "PDF",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+
+                        if (message.fallbackNote.isNotBlank()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = message.fallbackNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
                         }
                     }
                 }

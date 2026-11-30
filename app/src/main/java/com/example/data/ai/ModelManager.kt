@@ -2,7 +2,9 @@ package com.example.data.ai
 
 import com.example.data.local.KitMitDao
 import com.example.data.local.ProviderHealthEntity
+import com.example.data.model.ConnectionStatus
 import com.example.data.model.ProviderConfig
+import com.example.data.model.ProviderConnectionState
 import com.example.data.model.ProviderType
 import com.example.data.repository.KitMitRepository
 import kotlinx.coroutines.CancellationException
@@ -15,6 +17,7 @@ import java.net.ConnectException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.UUID
 
 data class ProviderHealthRecord(
     val providerId: String,
@@ -31,17 +34,21 @@ data class ProviderHealthRecord(
 }
 
 /**
- * Coordinates AI provider registration, priority assignment, healthy candidate ranking,
- * and connectivity-aware failure tracking persisted to Room so state is preserved
- * across internet interruptions and app reloads.
+ * Coordinates AI provider registration (only Name, Endpoint, API Key required),
+ * priority assignment, connection status tracking, healthy candidate ranking,
+ * credential purging, and connectivity-aware failure tracking.
  */
 class ModelManager(
     private val repository: KitMitRepository,
-    private val dao: KitMitDao? = null
+    private val dao: KitMitDao? = null,
+    private val credentialVault: ProviderCredentialVault? = null
 ) {
 
     private val _healthState = MutableStateFlow<Map<String, ProviderHealthRecord>>(emptyMap())
     val healthState: StateFlow<Map<String, ProviderHealthRecord>> = _healthState.asStateFlow()
+
+    private val _connectionStates = MutableStateFlow<Map<String, ProviderConnectionState>>(emptyMap())
+    val connectionStates: StateFlow<Map<String, ProviderConnectionState>> = _connectionStates.asStateFlow()
 
     suspend fun loadPersistedHealth() {
         val localDao = dao ?: return
@@ -67,22 +74,35 @@ class ModelManager(
         existingProviders: List<ProviderConfig> = emptyList()
     ): Result<ProviderConfig> {
         val cleanName = provider.name.trim().take(60)
-        val cleanModel = provider.modelName.trim().take(120)
-        val cleanType = ProviderType.fromRaw(provider.providerType)
-        val cleanBaseUrl = if (cleanType == ProviderType.FIREBASE_AI) "" else provider.baseUrl.trim().take(300)
-        val cleanApiKey = if (cleanType == ProviderType.FIREBASE_AI) "" else provider.apiKey.trim().take(300)
+        val cleanType = resolveProviderType(provider)
+        val cleanBaseUrl = if (cleanType == ProviderType.FIREBASE_AI) {
+            ""
+        } else {
+            ApiCompatibilityEngine.normalizeBaseUrl(provider.baseUrl).take(300)
+        }
+        val cleanApiKey = if (cleanType == ProviderType.FIREBASE_AI) {
+            ""
+        } else {
+            provider.apiKey.trim().take(300)
+        }
 
         if (cleanName.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Provider name is required."))
+            return Result.failure(IllegalArgumentException("AI Provider Name is required."))
         }
-        if (cleanModel.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Model name is required."))
+        if (cleanType != ProviderType.FIREBASE_AI) {
+            if (!ApiCompatibilityEngine.isValidHttpUrl(cleanBaseUrl)) {
+                return Result.failure(
+                    IllegalArgumentException("API Endpoint / Base URL must be a valid http:// or https:// URL.")
+                )
+            }
+            if (cleanApiKey.isEmpty()) {
+                return Result.failure(IllegalArgumentException("API Key is required."))
+            }
         }
-        if (cleanType != ProviderType.FIREBASE_AI &&
-            !cleanBaseUrl.startsWith("http://") &&
-            !cleanBaseUrl.startsWith("https://")
-        ) {
-            return Result.failure(IllegalArgumentException("Base URL must start with http:// or https://"))
+
+        // Model name is optional in UI; preserve discovered/manual value or store "auto"
+        val cleanModel = provider.modelName.trim().take(120).ifBlank {
+            if (cleanType == ProviderType.FIREBASE_AI) "gemini-3.8-flash" else AUTO_MODEL_MARKER
         }
 
         val resolvedPriority = if (provider.id.isBlank() && provider.priority <= 0L) {
@@ -103,6 +123,21 @@ class ModelManager(
         )
     }
 
+    private fun resolveProviderType(provider: ProviderConfig): ProviderType {
+        val raw = ProviderType.fromRaw(provider.providerType)
+        if (raw == ProviderType.FIREBASE_AI) return ProviderType.FIREBASE_AI
+        val lowerUrl = provider.baseUrl.trim().lowercase()
+        return when {
+            lowerUrl.contains("generativelanguage.googleapis.com") && lowerUrl.contains("/openai") ->
+                ProviderType.OPENAI_COMPATIBLE
+
+            lowerUrl.contains("generativelanguage.googleapis.com") || lowerUrl.contains(":generatecontent") ->
+                ProviderType.GEMINI_REST
+
+            else -> raw
+        }
+    }
+
     suspend fun registerProvider(
         userId: String,
         provider: ProviderConfig,
@@ -111,7 +146,12 @@ class ModelManager(
         val validated = validateProvider(provider, existingProviders).getOrElse {
             return Result.failure(it)
         }
-        return repository.saveProvider(userId, validated).map { validated }
+        val assigned = if (validated.id.isBlank()) {
+            validated.copy(id = UUID.randomUUID().toString())
+        } else {
+            validated
+        }
+        return repository.saveProvider(userId, assigned).map { assigned }
     }
 
     suspend fun assignPriority(
@@ -147,12 +187,58 @@ class ModelManager(
         providerId: String
     ): Result<Unit> {
         clearProviderHealth(providerId)
+        _connectionStates.value = _connectionStates.value - providerId
+        credentialVault?.deleteKey(providerId)
         return repository.deleteProvider(userId, providerId)
     }
 
+    fun markTestingConnection(providerId: String) {
+        if (providerId.isBlank()) return
+        val prev = _connectionStates.value[providerId]
+        _connectionStates.value = _connectionStates.value + (
+            providerId to (prev ?: ProviderConnectionState()).copy(
+                status = ConnectionStatus.TESTING,
+                message = "Testing connection…"
+            )
+            )
+    }
+
+    fun recordConnectionTestResult(providerId: String, result: ConnectionTestResult) {
+        if (providerId.isBlank()) return
+        val now = System.currentTimeMillis()
+        _connectionStates.value = _connectionStates.value + (
+            providerId to ProviderConnectionState(
+                status = if (result.success) ConnectionStatus.CONNECTED else ConnectionStatus.FAILED,
+                message = result.message,
+                activeModel = result.selectedModel,
+                discoveredModels = result.discoveredModels,
+                statusCode = result.statusCode,
+                lastTestedAtMillis = now
+            )
+            )
+    }
+
+    fun updateDiscoveredModel(providerId: String, modelId: String, models: List<String> = emptyList()) {
+        if (providerId.isBlank() || modelId.isBlank()) return
+        val prev = _connectionStates.value[providerId] ?: ProviderConnectionState()
+        _connectionStates.value = _connectionStates.value + (
+            providerId to prev.copy(
+                activeModel = modelId,
+                discoveredModels = if (models.isNotEmpty()) models else prev.discoveredModels
+            )
+            )
+    }
+
+    fun isProviderConfigured(provider: ProviderConfig): Boolean {
+        if (!provider.active) return false
+        if (provider.resolvedType == ProviderType.FIREBASE_AI) return true
+        return ApiCompatibilityEngine.isValidHttpUrl(provider.baseUrl) && provider.apiKey.isNotBlank()
+    }
+
     /**
-     * Ranks candidate providers using priority, recent health, and cooldown windows.
-     * Cooled-down providers stay at the end rather than being dropped so recovery works cleanly.
+     * Ranks candidate providers using priority, availability, recent health, and cooldown windows.
+     * Disabled or unconfigured providers (missing endpoint/key) are skipped cleanly.
+     * Healthy providers are always tried before cooled-down ones; duplicate IDs are eliminated.
      */
     fun resolveOrderedCandidates(
         providers: List<ProviderConfig>,
@@ -168,20 +254,31 @@ class ModelManager(
 
             manualProviderId != null -> {
                 val chosen = providers.firstOrNull { it.id == manualProviderId } ?: return emptyList()
+                if (!chosen.active || !isProviderConfigured(chosen)) return emptyList()
                 return listOf(chosen)
             }
 
             else -> {
-                providers.filter { it.active && it.resolvedType != ProviderType.FIREBASE_AI }
+                providers.filter {
+                    it.active &&
+                        it.resolvedType != ProviderType.FIREBASE_AI &&
+                        isProviderConfigured(it)
+                }
             }
-        }
+        }.distinctBy { it.id }
 
         val healthMap = _healthState.value
         return baseList.sortedWith(
             compareBy<ProviderConfig>(
                 { provider ->
                     val health = healthMap[provider.id]
-                    if (health != null && health.isCoolingDown(nowMillis) && !health.networkInterrupted) 1 else 0
+                    when {
+                        health == null -> 0
+                        health.networkInterrupted -> 0
+                        !health.isCoolingDown(nowMillis) -> 0
+                        health.lastStatusCode in setOf(401, 403, 404) -> 2
+                        else -> 1
+                    }
                 },
                 { it.priority },
                 { healthMap[it.id]?.consecutiveFailures ?: 0 },
@@ -191,13 +288,16 @@ class ModelManager(
     }
 
     /**
-     * Ranks all active providers for Controller-guided multi-step execution.
+     * Ranks all active configured providers for Controller-guided multi-step execution.
      */
     fun resolveActiveWorkers(
         providers: List<ProviderConfig>,
         nowMillis: Long = System.currentTimeMillis()
     ): List<ProviderConfig> {
-        val active = providers.filter { it.active }.ifEmpty { listOf(defaultCloudAiConfig()) }
+        val active = providers
+            .filter { isProviderConfigured(it) }
+            .distinctBy { it.id }
+            .ifEmpty { listOf(defaultCloudAiConfig()) }
         val healthMap = _healthState.value
         return active.sortedWith(
             compareBy<ProviderConfig>(
@@ -225,6 +325,15 @@ class ModelManager(
             updatedAtMillis = nowMillis
         )
         _healthState.value = _healthState.value + (providerId to updated)
+        val prevConn = _connectionStates.value[providerId]
+        _connectionStates.value = _connectionStates.value + (
+            providerId to (prevConn ?: ProviderConnectionState()).copy(
+                status = ConnectionStatus.CONNECTED,
+                message = "Connected",
+                statusCode = 200,
+                lastTestedAtMillis = nowMillis
+            )
+            )
         persistHealth(updated)
     }
 
@@ -238,13 +347,15 @@ class ModelManager(
         if (providerId.isBlank()) return
         val previous = _healthState.value[providerId]
         val connectivityLoss = isConnectivityInterruption(error, statusCode, errorMessage)
+        val safeMessage = ProviderCredentialVault.redactSecrets(
+            errorMessage.ifBlank { error?.localizedMessage ?: "Provider error" }
+        ).take(180)
 
         val updated = if (connectivityLoss) {
-            // Preserve priority and avoid blacklisting providers when device internet drops
             ProviderHealthRecord(
                 providerId = providerId,
                 consecutiveFailures = previous?.consecutiveFailures ?: 0,
-                lastError = errorMessage.ifBlank { error?.localizedMessage ?: "Internet interrupted" }.take(180),
+                lastError = safeMessage.ifBlank { "Internet interrupted" },
                 lastStatusCode = statusCode,
                 cooldownUntilMillis = previous?.cooldownUntilMillis ?: 0L,
                 networkInterrupted = true,
@@ -257,7 +368,7 @@ class ModelManager(
             ProviderHealthRecord(
                 providerId = providerId,
                 consecutiveFailures = failures,
-                lastError = errorMessage.ifBlank { error?.localizedMessage ?: "Provider error" }.take(180),
+                lastError = safeMessage,
                 lastStatusCode = statusCode,
                 cooldownUntilMillis = nowMillis + cooldownMs,
                 networkInterrupted = false,
@@ -267,6 +378,17 @@ class ModelManager(
         }
 
         _healthState.value = _healthState.value + (providerId to updated)
+        if (!connectivityLoss) {
+            val prevConn = _connectionStates.value[providerId]
+            _connectionStates.value = _connectionStates.value + (
+                providerId to (prevConn ?: ProviderConnectionState()).copy(
+                    status = ConnectionStatus.FAILED,
+                    message = safeMessage,
+                    statusCode = statusCode,
+                    lastTestedAtMillis = nowMillis
+                )
+                )
+        }
         persistHealth(updated)
     }
 
@@ -329,7 +451,7 @@ class ModelManager(
     private fun computeCooldownMillis(statusCode: Int?, consecutiveFailures: Int): Long {
         val base = when (statusCode) {
             429 -> 45_000L
-            401, 403 -> 120_000L
+            401, 403, 404 -> 120_000L
             else -> 20_000L
         }
         val multiplier = 1L shl (consecutiveFailures - 1).coerceIn(0, 3)
@@ -338,6 +460,7 @@ class ModelManager(
 
     companion object {
         const val MAX_PRIORITY = 1000L
+        const val AUTO_MODEL_MARKER = "auto"
 
         fun defaultCloudAiConfig(): ProviderConfig = ProviderConfig(
             id = "builtin_cloud_ai",

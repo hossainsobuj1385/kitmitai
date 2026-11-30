@@ -3,8 +3,10 @@ package com.example.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.ai.ConnectionTestResult
 import com.example.data.ai.ModelManager
 import com.example.data.ai.MultiAiRouter
+import com.example.data.ai.ProviderCredentialVault
 import com.example.data.ai.ProviderHealthRecord
 import com.example.data.local.CheckpointStatus
 import com.example.data.local.PlannedStep
@@ -13,6 +15,7 @@ import com.example.data.local.TaskCheckpointStore
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.data.model.ProviderConfig
+import com.example.data.model.ProviderConnectionState
 import com.example.data.repository.KitMitRepository
 import com.example.data.repository.SessionPersistenceRepository
 import com.example.util.ChatImageAttachment
@@ -152,8 +155,15 @@ class KitMitViewModel(
     val providerHealthState: StateFlow<Map<String, ProviderHealthRecord>> =
         modelManager?.healthState ?: MutableStateFlow<Map<String, ProviderHealthRecord>>(emptyMap()).asStateFlow()
 
+    val connectionStates: StateFlow<Map<String, ProviderConnectionState>> =
+        modelManager?.connectionStates ?: MutableStateFlow<Map<String, ProviderConnectionState>>(emptyMap()).asStateFlow()
+
     private val _bannerMessage = MutableStateFlow<String?>(null)
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    @Volatile private var hasUserSelectedSession = false
+    @Volatile private var hasUserSelectedProvider = false
+    @Volatile private var hasUserChangedExecutionMode = false
 
     init {
         viewModelScope.launch {
@@ -164,32 +174,38 @@ class KitMitViewModel(
             val savedCheckpoint = checkpointStore?.loadForUser(currentUserId)
 
             if (savedContext != null) {
-                _selectedProviderId.value = savedContext.selectedProviderId
-                _executionMode.value = ExecutionMode.entries
-                    .firstOrNull { it.name == savedContext.executionMode }
-                    ?: ExecutionMode.IDEA_APIS
-                _activeModelContext.value = savedContext.activeModelContext
-                _activeSessionIndex.value = savedContext.activeSessionIndex
-                if (_activeSessionId.value.isNullOrBlank() && !savedContext.activeSessionId.isNullOrBlank()) {
-                    _activeSessionId.value = savedContext.activeSessionId
+                if (!hasUserSelectedProvider) {
+                    _selectedProviderId.value = savedContext.selectedProviderId
+                    _activeModelContext.value = savedContext.activeModelContext
+                }
+                if (!hasUserChangedExecutionMode) {
+                    _executionMode.value = ExecutionMode.entries
+                        .firstOrNull { it.name == savedContext.executionMode }
+                        ?: ExecutionMode.IDEA_APIS
+                }
+                if (!hasUserSelectedSession) {
+                    _activeSessionIndex.value = savedContext.activeSessionIndex
+                    if (_activeSessionId.value.isNullOrBlank() && !savedContext.activeSessionId.isNullOrBlank()) {
+                        _activeSessionId.value = savedContext.activeSessionId
+                    }
                 }
             }
 
             if (savedCheckpoint != null) {
                 _pendingCheckpoint.value = savedCheckpoint
-                if (savedCheckpoint.sessionId.isNotBlank()) {
+                if (!hasUserSelectedSession && savedCheckpoint.sessionId.isNotBlank()) {
                     _activeSessionId.value = savedCheckpoint.sessionId
                 }
             }
 
             // Reconcile restored session ID against loaded Room/Firestore sessions using active index fallback
-            if (savedContext != null && savedCheckpoint == null) {
+            if (savedContext != null && savedCheckpoint == null && !hasUserSelectedSession) {
                 val loadedSessions = sessionsState
                     .filterIsInstance<UiState.Success<List<ChatSession>>>()
                     .first()
                     .data
                 val resolvedId = SessionPersistenceRepository.resolveRestoredSessionId(loadedSessions, savedContext)
-                if (resolvedId != null) {
+                if (resolvedId != null && !hasUserSelectedSession) {
                     _activeSessionId.value = resolvedId
                     _activeSessionIndex.value = loadedSessions.indexOfFirst { it.id == resolvedId }
                 }
@@ -198,6 +214,7 @@ class KitMitViewModel(
     }
 
     fun selectSession(sessionId: String?) {
+        hasUserSelectedSession = true
         _activeSessionId.value = sessionId
         val sessions = (sessionsState.value as? UiState.Success)?.data.orEmpty()
         val index = if (sessionId.isNullOrBlank()) -1 else sessions.indexOfFirst { it.id == sessionId }
@@ -206,6 +223,7 @@ class KitMitViewModel(
     }
 
     fun startNewChat() {
+        hasUserSelectedSession = true
         _activeSessionId.value = null
         _activeSessionIndex.value = -1
         _bannerMessage.value = null
@@ -213,6 +231,7 @@ class KitMitViewModel(
     }
 
     fun selectProvider(providerId: String?) {
+        hasUserSelectedProvider = true
         _selectedProviderId.value = providerId
         val providers = (providersState.value as? UiState.Success)?.data.orEmpty()
         val chosen = providers.firstOrNull { it.id == providerId }
@@ -222,6 +241,7 @@ class KitMitViewModel(
     }
 
     fun setExecutionMode(mode: ExecutionMode) {
+        hasUserChangedExecutionMode = true
         _executionMode.value = mode
         persistModelContext()
     }
@@ -522,6 +542,14 @@ class KitMitViewModel(
                 executionMode = checkpoint.executionMode,
                 activeModelContext = modelSummary
             )
+            // Persist discovered model if provider was saved with "auto"
+            val usedProvider = providers.firstOrNull { it.name == reply.providerName }
+            if (usedProvider != null &&
+                (usedProvider.modelName.isBlank() || usedProvider.modelName.equals(ModelManager.AUTO_MODEL_MARKER, ignoreCase = true)) &&
+                reply.modelUsed.isNotBlank()
+            ) {
+                repository.saveProvider(currentUserId, usedProvider.copy(modelName = reply.modelUsed))
+            }
             repository.appendMessageToSession(
                 userId = currentUserId,
                 sessionId = checkpoint.sessionId,
@@ -536,14 +564,16 @@ class KitMitViewModel(
                 saveCheckpoint(
                     checkpoint.copy(
                         status = CheckpointStatus.PAUSED_ERROR,
-                        lastError = err.localizedMessage ?: "Failed to save AI reply.",
+                        lastError = ProviderCredentialVault.redactSecrets(err.localizedMessage ?: "Failed to save AI reply."),
                         updatedAtMillis = System.currentTimeMillis()
                     )
                 )
-                _bannerMessage.value = err.localizedMessage ?: "Failed to save AI reply."
+                _bannerMessage.value = ProviderCredentialVault.redactSecrets(err.localizedMessage ?: "Failed to save AI reply.")
             }
         }.onFailure { err ->
-            val msg = err.message ?: "Connection interrupted. Saved checkpoint to resume."
+            val msg = ProviderCredentialVault.redactSecrets(
+                err.message ?: "Connection interrupted. Saved checkpoint to resume."
+            )
             saveCheckpoint(
                 checkpoint.copy(
                     status = CheckpointStatus.PAUSED_ERROR,
@@ -574,7 +604,7 @@ class KitMitViewModel(
             val priorSummary = steps.take(idx)
                 .filter { !it.completedOutput.isNullOrBlank() }
                 .joinToString("\n\n") { done ->
-                    "[Step ${done.index + 1}: ${done.title}]\n${done.completedOutput!!.take(if (isLowDataMode) 650 else 1600)}"
+                    "[Step ${done.index + 1}: ${done.title}]\n${done.completedOutput!!.take(if (isLowDataMode) 450 else 900)}"
                 }
 
             val stepResult = aiRouter.executeGuidedStep(
@@ -665,6 +695,27 @@ class KitMitViewModel(
         checkpointStore?.clear()
     }
 
+    fun testProviderConnection(
+        provider: ProviderConfig,
+        onResult: ((ConnectionTestResult) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val result = aiRouter.testProviderConnection(provider)
+            if (result.success &&
+                provider.id.isNotBlank() &&
+                result.selectedModel.isNotBlank() &&
+                (provider.modelName.isBlank() || provider.modelName.equals(ModelManager.AUTO_MODEL_MARKER, ignoreCase = true))
+            ) {
+                repository.saveProvider(currentUserId, provider.copy(modelName = result.selectedModel))
+            }
+            if (onResult != null) {
+                onResult(result)
+            } else {
+                _bannerMessage.value = result.message
+            }
+        }
+    }
+
     fun saveProvider(provider: ProviderConfig, onDone: () -> Unit) {
         viewModelScope.launch {
             val existing = (providersState.value as? UiState.Success)?.data.orEmpty()
@@ -677,7 +728,9 @@ class KitMitViewModel(
                 _bannerMessage.value = if (provider.id.isBlank()) "AI provider added." else "AI provider updated."
                 onDone()
             }.onFailure { err ->
-                _bannerMessage.value = err.localizedMessage ?: "Could not save provider."
+                _bannerMessage.value = ProviderCredentialVault.redactSecrets(
+                    err.localizedMessage ?: "Could not save provider."
+                )
             }
         }
     }
@@ -706,17 +759,28 @@ class KitMitViewModel(
         }
     }
 
-    fun deleteProvider(providerId: String) {
+    fun deleteProvider(
+        providerId: String,
+        onDeleted: ((String) -> Unit)? = null
+    ) {
+        hasUserSelectedProvider = true
         viewModelScope.launch {
             if (_selectedProviderId.value == providerId) {
                 _selectedProviderId.value = null
+                _activeModelContext.value = "Smart Auto-Switch"
+                persistModelContext(activeModelContext = "Smart Auto-Switch")
+            }
+            if (_pendingCheckpoint.value?.manualProviderId == providerId) {
+                clearCheckpoint()
             }
             val res = modelManager?.unregisterProvider(currentUserId, providerId)
                 ?: repository.deleteProvider(currentUserId, providerId)
-            res.onSuccess { _bannerMessage.value = "Provider deleted." }
-                .onFailure { err ->
-                    _bannerMessage.value = err.localizedMessage ?: "Failed to delete provider."
-                }
+            res.onSuccess {
+                onDeleted?.invoke(providerId)
+                _bannerMessage.value = "Provider deleted and removed from Auto-Switch."
+            }.onFailure { err ->
+                _bannerMessage.value = err.localizedMessage ?: "Failed to delete provider."
+            }
         }
     }
 

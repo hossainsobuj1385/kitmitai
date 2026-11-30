@@ -166,16 +166,25 @@ class FirestoreRepository(
             check(uid == userId) { "Signed-in user mismatch." }
 
             val cleanName = provider.name.trim().take(60)
-            val cleanBaseUrl = provider.baseUrl.trim().take(300)
-            val cleanApiKey = provider.apiKey.trim().take(300)
-            val cleanModel = provider.modelName.trim().take(120)
-            val cleanPriority = provider.priority.coerceIn(1L, 1000L)
             val cleanType = ProviderType.fromRaw(provider.providerType).name
+            val cleanBaseUrl = if (cleanType == ProviderType.FIREBASE_AI.name) {
+                ""
+            } else {
+                com.example.data.ai.ApiCompatibilityEngine.normalizeBaseUrl(provider.baseUrl).take(300)
+            }
+            val cleanApiKey = if (cleanType == ProviderType.FIREBASE_AI.name) {
+                ""
+            } else {
+                provider.apiKey.trim().take(300)
+            }
+            val cleanModel = provider.modelName.trim().take(120).ifBlank {
+                if (cleanType == ProviderType.FIREBASE_AI.name) "gemini-3.8-flash" else com.example.data.ai.ModelManager.AUTO_MODEL_MARKER
+            }
+            val cleanPriority = provider.priority.coerceIn(1L, 1000L)
 
             require(cleanName.isNotEmpty()) { "Provider name is required." }
-            require(cleanModel.isNotEmpty()) { "Model name is required." }
             if (cleanType != ProviderType.FIREBASE_AI.name) {
-                require(cleanBaseUrl.startsWith("http://") || cleanBaseUrl.startsWith("https://")) {
+                require(com.example.data.ai.ApiCompatibilityEngine.isValidHttpUrl(cleanBaseUrl)) {
                     "Base URL must start with http:// or https://"
                 }
             }
@@ -201,8 +210,10 @@ class FirestoreRepository(
             } else {
                 val docRef = collectionRef.document(provider.id)
                 docPath = docRef.path
-                docRef.update(
-                    mapOf(
+                val existingDoc = docRef.get().await()
+                if (!existingDoc.exists()) {
+                    val payload = mapOf(
+                        "userId" to uid,
                         "name" to cleanName,
                         "providerType" to cleanType,
                         "baseUrl" to cleanBaseUrl,
@@ -210,9 +221,24 @@ class FirestoreRepository(
                         "modelName" to cleanModel,
                         "priority" to cleanPriority,
                         "active" to provider.active,
+                        "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                    docRef.set(payload).await()
+                } else {
+                    docRef.update(
+                        mapOf(
+                            "name" to cleanName,
+                            "providerType" to cleanType,
+                            "baseUrl" to cleanBaseUrl,
+                            "apiKey" to cleanApiKey,
+                            "modelName" to cleanModel,
+                            "priority" to cleanPriority,
+                            "active" to provider.active,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

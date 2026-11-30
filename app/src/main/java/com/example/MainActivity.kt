@@ -48,6 +48,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.ModelManager
 import com.example.data.ai.MultiAiRouter
+import com.example.data.ai.ProviderCredentialVault
 import com.example.data.firebase.configureAppCheck
 import com.example.data.local.CheckpointStatus
 import com.example.data.local.KitMitDatabase
@@ -188,13 +189,18 @@ private fun KitMitAppShell(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 val dao = KitMitDatabase.getInstance(app).kitMitDao()
+                val credentialVault = ProviderCredentialVault(app.applicationContext)
                 val repository = if (isCloudSync) {
                     val databaseId = app.getString(R.string.firestore_database_id)
                     FirestoreRepository(FirebaseFirestore.getInstance(databaseId))
                 } else {
-                    LocalRoomRepository(dao)
+                    LocalRoomRepository(dao, credentialVault)
                 }
-                val modelManager = ModelManager(repository = repository, dao = dao)
+                val modelManager = ModelManager(
+                    repository = repository,
+                    dao = dao,
+                    credentialVault = credentialVault
+                )
                 val sessionPersistenceRepo = SessionPersistenceRepository(dao = dao)
                 KitMitViewModel(
                     repository = repository,
@@ -219,6 +225,7 @@ private fun KitMitAppShell(
     val liveStepStatus by viewModel.liveStepStatus.collectAsStateWithLifecycle()
     val pendingCheckpoint by viewModel.pendingCheckpoint.collectAsStateWithLifecycle()
     val providerHealth by viewModel.providerHealthState.collectAsStateWithLifecycle()
+    val connectionStates by viewModel.connectionStates.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val coroutineScope = rememberCoroutineScope()
 
@@ -416,6 +423,7 @@ private fun KitMitAppShell(
                         ApiSettingsScreen(
                             providersState = providersState,
                             providerHealth = providerHealth,
+                            connectionStates = connectionStates,
                             controllerProviderId = themeSettings.controllerProviderId,
                             onSelectControllerProvider = onSelectControllerProvider,
                             themeSettings = themeSettings,
@@ -437,9 +445,16 @@ private fun KitMitAppShell(
                                 viewModel.dismissBanner()
                             },
                             onSaveProvider = viewModel::saveProvider,
+                            onTestProvider = viewModel::testProviderConnection,
                             onToggleActive = viewModel::toggleProviderActive,
                             onMoveProvider = viewModel::moveProvider,
-                            onDeleteProvider = viewModel::deleteProvider,
+                            onDeleteProvider = { providerId ->
+                                viewModel.deleteProvider(providerId) { deletedId ->
+                                    if (themeSettings.controllerProviderId == deletedId) {
+                                        onSelectControllerProvider(null)
+                                    }
+                                }
+                            },
                             onBackToChat = { currentDestination = MainDestination.CHAT },
                             modifier = Modifier.weight(1f)
                         )

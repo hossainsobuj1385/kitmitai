@@ -215,10 +215,14 @@ fun ModelSwitcherBottomSheet(
                             executionMode == ExecutionMode.IDEA_APIS && selectedProviderId == provider.id
                     }
 
+                    val displayModel = provider.modelName
+                        .takeIf { it.isNotBlank() && !it.equals("auto", ignoreCase = true) }
+                        ?: "Auto-detected on connect"
+
                     ModelSwitcherOptionCard(
                         badgeText = "#${provider.priority}",
                         title = provider.name,
-                        subtitle = provider.modelName,
+                        subtitle = displayModel,
                         typeLabel = provider.resolvedType.label,
                         statusText = statusLabel,
                         isSelected = isThisSelected,

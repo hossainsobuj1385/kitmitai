@@ -1,5 +1,8 @@
 package com.example.data.repository
 
+import com.example.data.ai.ApiCompatibilityEngine
+import com.example.data.ai.ModelManager
+import com.example.data.ai.ProviderCredentialVault
 import com.example.data.local.KitMitDao
 import com.example.data.local.LocalMessageEntity
 import com.example.data.local.LocalProviderEntity
@@ -14,11 +17,18 @@ import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 class LocalRoomRepository(
-    private val dao: KitMitDao
+    private val dao: KitMitDao,
+    private val credentialVault: ProviderCredentialVault? = null
 ) : KitMitRepository {
 
     override fun observeProviders(userId: String): Flow<List<ProviderConfig>> =
-        dao.observeProviders().map { list -> list.map { it.toDomain() } }
+        dao.observeProviders().map { list ->
+            list.map { entity ->
+                val domain = entity.toDomain()
+                val resolvedKey = credentialVault?.getKey(domain.id, domain.apiKey) ?: domain.apiKey
+                if (resolvedKey != domain.apiKey) domain.copy(apiKey = resolvedKey) else domain
+            }
+        }
 
     override fun observeSessions(userId: String): Flow<List<ChatSession>> =
         dao.observeSessions().map { list -> list.map { it.toDomain() } }
@@ -56,16 +66,25 @@ class LocalRoomRepository(
     override suspend fun saveProvider(userId: String, provider: ProviderConfig): Result<Unit> {
         return try {
             val cleanName = provider.name.trim().take(60)
-            val cleanBaseUrl = provider.baseUrl.trim().take(300)
-            val cleanApiKey = provider.apiKey.trim().take(300)
-            val cleanModel = provider.modelName.trim().take(120)
-            val cleanPriority = provider.priority.coerceIn(1L, 1000L)
             val cleanType = ProviderType.fromRaw(provider.providerType).name
+            val cleanBaseUrl = if (cleanType == ProviderType.FIREBASE_AI.name) {
+                ""
+            } else {
+                ApiCompatibilityEngine.normalizeBaseUrl(provider.baseUrl).take(300)
+            }
+            val cleanApiKey = if (cleanType == ProviderType.FIREBASE_AI.name) {
+                ""
+            } else {
+                provider.apiKey.trim().take(300)
+            }
+            val cleanModel = provider.modelName.trim().take(120).ifBlank {
+                if (cleanType == ProviderType.FIREBASE_AI.name) "gemini-3.8-flash" else ModelManager.AUTO_MODEL_MARKER
+            }
+            val cleanPriority = provider.priority.coerceIn(1L, 1000L)
 
             require(cleanName.isNotEmpty()) { "Provider name is required." }
-            require(cleanModel.isNotEmpty()) { "Model name is required." }
             if (cleanType != ProviderType.FIREBASE_AI.name) {
-                require(cleanBaseUrl.startsWith("http://") || cleanBaseUrl.startsWith("https://")) {
+                require(ApiCompatibilityEngine.isValidHttpUrl(cleanBaseUrl)) {
                     "Base URL must start with http:// or https://"
                 }
             }
@@ -80,13 +99,21 @@ class LocalRoomRepository(
             }
 
             val id = if (isNew) UUID.randomUUID().toString() else provider.id
+            if (cleanApiKey.isNotBlank()) {
+                credentialVault?.saveKey(id, cleanApiKey)
+            } else {
+                credentialVault?.deleteKey(id)
+            }
+            // Store key in vault separately when available, keeping Room empty of raw key if vault is active
+            val dbStoredKey = if (credentialVault != null && cleanApiKey.isNotBlank()) "" else cleanApiKey
+
             dao.upsertProvider(
                 LocalProviderEntity(
                     id = id,
                     name = cleanName,
                     providerType = cleanType,
                     baseUrl = cleanBaseUrl,
-                    apiKey = cleanApiKey,
+                    apiKey = dbStoredKey,
                     modelName = cleanModel,
                     priority = cleanPriority,
                     active = provider.active,
@@ -140,6 +167,7 @@ class LocalRoomRepository(
 
     override suspend fun deleteProvider(userId: String, providerId: String): Result<Unit> {
         return try {
+            credentialVault?.deleteKey(providerId)
             dao.deleteProviderById(providerId)
             Result.success(Unit)
         } catch (e: CancellationException) {

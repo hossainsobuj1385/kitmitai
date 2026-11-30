@@ -435,12 +435,12 @@ fun UnifiedSettingsSheet(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Low Data (Low MB) & Battery Saver",
+                                text = "Token Saver, Low MB & Battery",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Trims chat context & caps reply size for faster loads, less MB, and lower battery drain",
+                                text = "Caps reply tokens & trims chat history to save API cost, MB, and battery",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

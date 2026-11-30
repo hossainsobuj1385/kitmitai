@@ -668,4 +668,82 @@ class KitMitCoreLogicTest {
         val printResult = PdfExportService.printActiveChatPdf(context, session, messages)
         assertTrue(printResult.isSuccess)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `delete provider removes only target provider from viewmodel room vault and controller`() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Default)
+        val store = ViewModelStore()
+        try {
+            val dao = db.kitMitDao()
+            val vault = com.example.data.ai.ProviderCredentialVault(context)
+            val secureRepo = LocalRoomRepository(dao, vault)
+            val manager = ModelManager(repository = secureRepo, dao = dao, credentialVault = vault)
+
+            val p1 = manager.registerProvider(
+                "local",
+                ProviderConfig(
+                    name = "Gemini 1",
+                    baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/",
+                    apiKey = "secret-key-p1",
+                    priority = 1L,
+                    active = true
+                )
+            ).getOrThrow()
+            val p2 = manager.registerProvider(
+                "local",
+                ProviderConfig(
+                    name = "Groq",
+                    baseUrl = "https://api.groq.com/openai/v1",
+                    apiKey = "secret-key-p2",
+                    priority = 2L,
+                    active = true
+                )
+            ).getOrThrow()
+
+            val vm = ViewModelProvider(
+                store,
+                object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                        return KitMitViewModel(
+                            repository = secureRepo,
+                            aiRouter = MultiAiRouter(manager),
+                            currentUserId = "local",
+                            sessionPersistenceRepository = SessionPersistenceRepository(dao),
+                            modelManager = manager
+                        ) as T
+                    }
+                }
+            )[KitMitViewModel::class.java]
+
+            vm.selectProvider(p1.id)
+            assertEquals(p1.id, vm.selectedProviderId.value)
+
+            val deletedCallback = kotlinx.coroutines.CompletableDeferred<String>()
+            var clearedControllerId: String? = p1.id
+            vm.deleteProvider(p1.id) { deletedId ->
+                if (clearedControllerId == deletedId) {
+                    clearedControllerId = null
+                }
+                deletedCallback.complete(deletedId)
+            }
+
+            val remaining = withTimeout(5_000L) {
+                deletedCallback.await()
+                secureRepo.observeProviders("local").first { it.size == 1 }
+            }
+            assertEquals(1, remaining.size)
+            assertEquals(p2.id, remaining[0].id)
+            assertEquals("Groq", remaining[0].name)
+            assertEquals("", vault.getKey(p1.id))
+            assertEquals("secret-key-p2", vault.getKey(p2.id))
+            assertNull(vm.selectedProviderId.value)
+            assertNull(clearedControllerId)
+            assertFalse(manager.connectionStates.value.containsKey(p1.id))
+        } finally {
+            store.clear()
+            Dispatchers.resetMain()
+        }
+    }
 }

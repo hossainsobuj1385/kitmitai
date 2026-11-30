@@ -5,23 +5,24 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
@@ -39,7 +41,7 @@ import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,9 +51,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -59,10 +59,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,13 +70,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.ai.ApiCompatibilityEngine
+import com.example.data.ai.ConnectionTestResult
+import com.example.data.ai.ModelManager
+import com.example.data.ai.ProviderCredentialVault
 import com.example.data.ai.ProviderHealthRecord
-import com.example.data.model.FreeProviderPresets
+import com.example.data.model.ConnectionStatus
 import com.example.data.model.ProviderConfig
+import com.example.data.model.ProviderConnectionState
 import com.example.data.model.ProviderType
 import com.example.ui.components.UnifiedSettingsSheet
 import com.example.ui.theme.AppColorPalette
@@ -90,6 +92,7 @@ import com.example.viewmodel.UiState
 fun ApiSettingsScreen(
     providersState: UiState<List<ProviderConfig>>,
     providerHealth: Map<String, ProviderHealthRecord> = emptyMap(),
+    connectionStates: Map<String, ProviderConnectionState> = emptyMap(),
     controllerProviderId: String? = null,
     onSelectControllerProvider: (String?) -> Unit = {},
     themeSettings: ThemeSettings = ThemeSettings(),
@@ -100,6 +103,15 @@ fun ApiSettingsScreen(
     bannerMessage: String?,
     onDismissBanner: () -> Unit,
     onSaveProvider: (ProviderConfig, () -> Unit) -> Unit,
+    onTestProvider: (ProviderConfig, (ConnectionTestResult) -> Unit) -> Unit = { candidate, cb ->
+        cb(
+            ConnectionTestResult(
+                success = false,
+                protocol = ApiCompatibilityEngine.detectProtocol(candidate),
+                message = "Connection test handler unavailable."
+            )
+        )
+    },
     onToggleActive: (String, Boolean) -> Unit,
     onMoveProvider: (List<ProviderConfig>, Int, Int) -> Unit,
     onDeleteProvider: (String) -> Unit,
@@ -136,14 +148,17 @@ fun ApiSettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("provider_count_subtitle")
                         )
                     }
                 },
                 actions = {
                     IconButton(
                         onClick = { showThemeAndAppSheet = true },
-                        modifier = Modifier.testTag("settings_tab_theme_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_tab_theme_button")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Palette,
@@ -213,7 +228,7 @@ fun ApiSettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = bannerMessage,
+                                text = ProviderCredentialVault.redactSecrets(bannerMessage),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.weight(1f)
@@ -272,22 +287,17 @@ fun ApiSettingsScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "• Multi-Account Quota Rotation: Add Gemini 1, Gemini 2, etc. using API keys from separate Google AI Studio accounts (aistudio.google.com/apikey) so when one hits its daily limit, Idea Mode auto-switches to the next.",
+                                    text = "• Simple 3-Field Setup: Enter AI Provider Name, API Endpoint / Base URL, and API Key. Models and protocol adapters are auto-detected.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "• Idea APIs (Stage 1): Add your Gemini, ChatGPT, Groq, OpenRouter (:free), or Mistral keys here to brainstorm and refine ideas step-by-step.",
+                                    text = "• Multi-Account Quota Rotation: Add Gemini or other providers using separate API keys so when one hits its rate limit or fails, Auto-Switch moves to the next.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    text = "• Final Prompt ⚡ Cloud AI (Stage 2): Built-in KitMit Cloud AI stays idle during Idea Mode and runs only when you trigger 'Final Prompt ⚡ Cloud AI'.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "• Controller AI (Guided Steps): Tap the ★ Controller badge on any model below to make it your Supervisor AI that picks the best model step-by-step.",
+                                    text = "• Controller AI (Guided Steps): Tap Set Controller on any provider below to make it plan ordered steps and pick models.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -418,7 +428,7 @@ fun ApiSettingsScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = providersState.message,
+                                text = ProviderCredentialVault.redactSecrets(providersState.message),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error
                             )
@@ -448,7 +458,7 @@ fun ApiSettingsScreen(
                                         style = MaterialTheme.typography.titleMedium
                                     )
                                     Text(
-                                        text = "Tap + to add built-in free Gemini or any OpenAI-compatible free API.",
+                                        text = "Tap + to add Gemini or any AI endpoint with just Name, URL, and API Key.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -469,6 +479,7 @@ fun ApiSettingsScreen(
                                     ProviderConfigCard(
                                         provider = provider,
                                         health = providerHealth[provider.id],
+                                        connectionState = connectionStates[provider.id],
                                         isController = isController,
                                         canMoveUp = index > 0,
                                         canMoveDown = index < providers.lastIndex,
@@ -477,6 +488,9 @@ fun ApiSettingsScreen(
                                         },
                                         onToggleActive = { active ->
                                             onToggleActive(provider.id, active)
+                                        },
+                                        onTestConnection = {
+                                            onTestProvider(provider) { }
                                         },
                                         onMoveUp = { onMoveProvider(providers, index, -1) },
                                         onMoveDown = { onMoveProvider(providers, index, 1) },
@@ -499,6 +513,7 @@ fun ApiSettingsScreen(
         ProviderConfigEditorSheet(
             initial = editingProvider!!,
             onDismiss = { showEditorSheet = false },
+            onTestConnection = onTestProvider,
             onSave = { updated ->
                 onSaveProvider(updated) {
                     showEditorSheet = false
@@ -512,20 +527,26 @@ fun ApiSettingsScreen(
             onDismissRequest = { providerPendingDelete = null },
             title = { Text("Delete AI Provider?") },
             text = {
-                Text("Remove \"${providerPendingDelete!!.name}\" from your KitMit AI fallback list?")
+                Text(
+                    "Delete \"${providerPendingDelete!!.name}\"? It will be permanently removed from Auto-Switch while keeping all your other providers and settings intact."
+                )
             },
             confirmButton = {
                 TextButton(
                     onClick = {
                         onDeleteProvider(providerPendingDelete!!.id)
                         providerPendingDelete = null
-                    }
+                    },
+                    modifier = Modifier.testTag("confirm_delete_button")
                 ) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                    Text("Confirm", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { providerPendingDelete = null }) {
+                TextButton(
+                    onClick = { providerPendingDelete = null },
+                    modifier = Modifier.testTag("confirm_delete_cancel")
+                ) {
                     Text("Cancel")
                 }
             }
@@ -548,20 +569,59 @@ fun ApiSettingsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderConfigCard(
     provider: ProviderConfig,
     health: ProviderHealthRecord?,
+    connectionState: ProviderConnectionState?,
     isController: Boolean,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onToggleController: () -> Unit,
     onToggleActive: (Boolean) -> Unit,
+    onTestConnection: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var revealKey by remember(provider.id) { mutableStateOf(false) }
+
+    val effectiveModel = when {
+        connectionState?.activeModel?.isNotBlank() == true -> connectionState.activeModel
+        provider.modelName.isNotBlank() &&
+            !provider.modelName.equals(ModelManager.AUTO_MODEL_MARKER, ignoreCase = true) -> provider.modelName
+        else -> "Auto-detected on connect"
+    }
+
+    val statusText = when {
+        connectionState?.status == ConnectionStatus.TESTING -> ConnectionStatus.TESTING.label
+        connectionState?.status == ConnectionStatus.CONNECTED -> ConnectionStatus.CONNECTED.label
+        connectionState?.status == ConnectionStatus.FAILED -> ConnectionStatus.FAILED.label
+        health?.networkInterrupted == true -> "Offline"
+        health != null && health.isCoolingDown() -> "Cooldown (${health.consecutiveFailures}x)"
+        else -> ConnectionStatus.UNTESTED.label
+    }
+
+    val statusContainerColor = when {
+        connectionState?.status == ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.primaryContainer
+        connectionState?.status == ConnectionStatus.TESTING -> MaterialTheme.colorScheme.secondaryContainer
+        connectionState?.status == ConnectionStatus.FAILED ||
+            health?.networkInterrupted == true ||
+            (health != null && health.isCoolingDown()) -> MaterialTheme.colorScheme.errorContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+
+    val statusTextColor = when {
+        connectionState?.status == ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.onPrimaryContainer
+        connectionState?.status == ConnectionStatus.TESTING -> MaterialTheme.colorScheme.onSecondaryContainer
+        connectionState?.status == ConnectionStatus.FAILED ||
+            health?.networkInterrupted == true ||
+            (health != null && health.isCoolingDown()) -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
@@ -627,7 +687,7 @@ private fun ProviderConfigCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = provider.modelName,
+                            text = "Model: $effectiveModel",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -643,84 +703,137 @@ private fun ProviderConfigCard(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Status Badges Row (Connection Status, Auto-Switch Status, Endpoint)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    color = statusContainerColor,
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Text(
-                        text = provider.resolvedType.label,
+                        text = statusText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = statusTextColor,
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("connection_status_${provider.id}")
+                    )
+                }
+
+                Surface(
+                    color = if (provider.active) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = if (provider.active) "Auto-Switch ON" else "Auto-Switch OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (provider.active) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
-                if (provider.baseUrl.isNotBlank()) {
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
                     Text(
-                        text = provider.baseUrl,
+                        text = ApiCompatibilityEngine.detectProtocol(provider).displayLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Text(
-                        text = "Built-in Firebase AI Logic (No Key Needed)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
 
+            if (provider.baseUrl.isNotBlank()) {
+                Text(
+                    text = provider.baseUrl,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            val statusMessage = connectionState?.message
+            if (!statusMessage.isNullOrBlank()) {
+                Text(
+                    text = ProviderCredentialVault.redactSecrets(statusMessage),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (connectionState.status == ConnectionStatus.FAILED) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("connection_message_${provider.id}")
+                )
+            }
+
+            // Masked API Key + Optional Reveal Toggle + Priority Controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val keyStatus = when {
-                    health?.networkInterrupted == true -> "Paused • Offline"
-                    health != null && health.isCoolingDown() -> "Cooldown (${health.consecutiveFailures}x)"
-                    provider.resolvedType == ProviderType.FIREBASE_AI -> "Key: App Check Attested"
-                    provider.apiKey.isBlank() -> "Key: None set"
-                    else -> "Key: ••••${provider.apiKey.takeLast(4)}"
-                }
-                Text(
-                    text = keyStatus,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (health?.networkInterrupted == true || (health != null && health.isCoolingDown())) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    val keyDisplay = when {
+                        provider.resolvedType == ProviderType.FIREBASE_AI -> "Key: App Check Attested"
+                        provider.apiKey.isBlank() -> "Key: None set"
+                        revealKey -> "Key: ${provider.apiKey}"
+                        else -> "Key: ${ProviderCredentialVault.maskApiKey(provider.apiKey)}"
                     }
-                )
+                    Text(
+                        text = keyDisplay,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (provider.resolvedType != ProviderType.FIREBASE_AI && provider.apiKey.isBlank()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("masked_key_${provider.id}")
+                    )
+                    if (provider.resolvedType != ProviderType.FIREBASE_AI && provider.apiKey.isNotBlank()) {
+                        IconButton(
+                            onClick = { revealKey = !revealKey },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("reveal_key_${provider.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (revealKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = if (revealKey) "Hide API key" else "Reveal API key",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(
-                        selected = isController,
-                        onClick = onToggleController,
-                        label = {
-                            Text(
-                                text = if (isController) "Controller ★" else "Set Controller",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (isController) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                                contentDescription = "Set as Controller AI",
-                                modifier = Modifier.size(14.dp)
-                            )
-                        },
-                        modifier = Modifier.testTag("set_controller_${provider.id}")
-                    )
                     IconButton(
                         onClick = onMoveUp,
                         enabled = canMoveUp,
-                        modifier = Modifier.testTag("move_up_${provider.id}")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("move_up_${provider.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ArrowUpward,
@@ -730,285 +843,96 @@ private fun ProviderConfigCard(
                     IconButton(
                         onClick = onMoveDown,
                         enabled = canMoveDown,
-                        modifier = Modifier.testTag("move_down_${provider.id}")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("move_down_${provider.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.ArrowDownward,
                             contentDescription = "Move priority down"
                         )
                     }
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier.testTag("edit_provider_${provider.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Edit,
-                            contentDescription = "Edit provider"
-                        )
-                    }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.testTag("delete_provider_${provider.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete provider",
-                            tint = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ProviderConfigEditorSheet(
-    initial: ProviderConfig,
-    onDismiss: () -> Unit,
-    onSave: (ProviderConfig) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var name by remember { mutableStateOf(initial.name) }
-    var selectedType by remember { mutableStateOf(initial.resolvedType) }
-    var baseUrl by remember { mutableStateOf(initial.baseUrl) }
-    var apiKey by remember { mutableStateOf(initial.apiKey) }
-    var modelName by remember { mutableStateOf(initial.modelName) }
-    var priority by remember { mutableLongStateOf(initial.priority.coerceIn(1L, 1000L)) }
-    var active by remember { mutableStateOf(initial.active) }
-    var showKey by remember { mutableStateOf(false) }
-    var presetTip by remember { mutableStateOf<String?>(null) }
-    var validationError by remember { mutableStateOf<String?>(null) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Text(
-                text = if (initial.id.isBlank()) "Add AI Provider" else "Edit AI Provider",
-                style = MaterialTheme.typography.titleLarge
-            )
-
-            Text(
-                text = "Quick-Fill Free Provider Templates",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FreeProviderPresets.all.forEach { preset ->
-                    FilterChip(
-                        selected = name == preset.providerName && modelName == preset.modelName,
-                        onClick = {
-                            name = preset.providerName
-                            selectedType = preset.providerType
-                            baseUrl = preset.baseUrl
-                            modelName = preset.modelName
-                            presetTip = preset.freeTierNote
-                            validationError = null
-                        },
-                        label = { Text(preset.title) }
-                    )
                 }
             }
 
-            if (presetTip != null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = presetTip!!,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(10.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = "Protocol Type",
-                style = MaterialTheme.typography.labelLarge
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                ProviderType.entries.forEach { type ->
-                    FilterChip(
-                        selected = selectedType == type,
-                        onClick = { selectedType = type },
-                        label = { Text(type.label) }
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = { Text("Provider Name") },
-                placeholder = { Text("e.g., Groq Llama 3.3") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("provider_name_input")
-            )
-
-            if (selectedType != ProviderType.FIREBASE_AI) {
-                OutlinedTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = { Text("Base URL") },
-                    placeholder = { Text("https://api.groq.com/openai/v1") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("provider_baseurl_input")
-                )
-
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("API Key") },
-                    placeholder = { Text("Paste free-tier API key") },
-                    singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(
-                                imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (showKey) "Hide API key" else "Show API key"
-                            )
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("provider_apikey_input")
-                )
-            }
-
-            OutlinedTextField(
-                value = modelName,
-                onValueChange = { modelName = it },
-                label = { Text("Model Name") },
-                placeholder = { Text("e.g., llama-3.3-70b-versatile or gemini-3.8-flash") },
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("provider_model_input")
-            )
-
-            Row(
+            // Card Actions: Test Connection, Controller, Edit, Delete
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Priority Order (1 = First)",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = { if (priority > 1L) priority-- },
-                        enabled = priority > 1L
-                    ) { Text("-") }
-                    Text(
-                        text = "#$priority",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    OutlinedButton(
-                        onClick = { if (priority < 1000L) priority++ },
-                        enabled = priority < 1000L
-                    ) { Text("+") }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Active in Smart Auto-Switch",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Switch(checked = active, onCheckedChange = { active = it })
-            }
-
-            if (validationError != null) {
-                Text(
-                    text = validationError!!,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 24.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f)
+                    onClick = onTestConnection,
+                    enabled = connectionState?.status != ConnectionStatus.TESTING,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("test_connection_${provider.id}")
                 ) {
-                    Text("Cancel")
+                    if (connectionState?.status == ConnectionStatus.TESTING) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Testing…", style = MaterialTheme.typography.labelMedium)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.NetworkCheck,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Test Connection", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
-                Button(
-                    onClick = {
-                        val trimmedName = name.trim()
-                        val trimmedModel = modelName.trim()
-                        val trimmedUrl = baseUrl.trim()
-                        when {
-                            trimmedName.isEmpty() -> validationError = "Enter a provider name."
-                            trimmedModel.isEmpty() -> validationError = "Enter a model name."
-                            selectedType != ProviderType.FIREBASE_AI &&
-                                !trimmedUrl.startsWith("http://") &&
-                                !trimmedUrl.startsWith("https://") -> {
-                                validationError = "Base URL must start with http:// or https://"
-                            }
-                            else -> {
-                                validationError = null
-                                onSave(
-                                    initial.copy(
-                                        name = trimmedName,
-                                        providerType = selectedType.name,
-                                        baseUrl = if (selectedType == ProviderType.FIREBASE_AI) "" else trimmedUrl,
-                                        apiKey = if (selectedType == ProviderType.FIREBASE_AI) "" else apiKey.trim(),
-                                        modelName = trimmedModel,
-                                        priority = priority,
-                                        active = active
-                                    )
-                                )
-                            }
-                        }
+
+                FilterChip(
+                    selected = isController,
+                    onClick = onToggleController,
+                    label = {
+                        Text(
+                            text = if (isController) "Controller ★" else "Set Controller",
+                            style = MaterialTheme.typography.labelSmall
+                        )
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("save_provider_button")
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isController) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                            contentDescription = "Set as Controller AI",
+                            modifier = Modifier.size(14.dp)
+                        )
+                    },
+                    modifier = Modifier.testTag("set_controller_${provider.id}")
+                )
+
+                OutlinedButton(
+                    onClick = onEdit,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("edit_provider_${provider.id}")
                 ) {
-                    Text("Save Provider")
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit", style = MaterialTheme.typography.labelMedium)
+                }
+
+                OutlinedButton(
+                    onClick = onDelete,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.testTag("delete_provider_${provider.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

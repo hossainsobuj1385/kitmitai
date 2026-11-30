@@ -18,3 +18,5 @@ debug.keystore
 *.apk
 *.aab
 *-debug.log
+/public/assets/aistudio/
+

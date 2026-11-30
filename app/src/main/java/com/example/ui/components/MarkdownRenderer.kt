@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -136,82 +137,84 @@ private fun CodeBlockCard(
             .background(CodeCanvasBg)
             .border(1.dp, CodeBorder, RoundedCornerShape(14.dp))
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CodeHeaderBg)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = language.ifBlank { "CODE" }.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = CodeComment
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onRunWebApp != null) {
-                    TextButton(
-                        onClick = onRunWebApp,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("run_web_app_button_$blockIndex")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Run Web App",
-                            tint = Color(0xFF00E5C3),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "Run",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFF00E5C3)
-                        )
+        DisableSelection {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CodeHeaderBg)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = language.ifBlank { "CODE" }.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CodeComment
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onRunWebApp != null) {
+                        TextButton(
+                            onClick = onRunWebApp,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("run_web_app_button_$blockIndex")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = "Run Web App",
+                                tint = Color(0xFF00E5C3),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Run",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF00E5C3)
+                            )
+                        }
                     }
-                }
-                if (onDownloadCode != null) {
+                    if (onDownloadCode != null) {
+                        TextButton(
+                            onClick = {
+                                onDownloadCode(suggestedFileNameForLanguage(language, blockIndex), code)
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("download_code_button_$blockIndex")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Download Code File",
+                                tint = CodePlain,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Save",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CodePlain
+                            )
+                        }
+                    }
                     TextButton(
                         onClick = {
-                            onDownloadCode(suggestedFileNameForLanguage(language, blockIndex), code)
+                            clipboardManager.setText(AnnotatedString(code))
+                            copied = true
                         },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("download_code_button_$blockIndex")
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("copy_code_button_$blockIndex")
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = "Download Code File",
-                            tint = CodePlain,
+                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Copy Code",
+                            tint = if (copied) Color(0xFF00E5C3) else CodePlain,
                             modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "Save",
+                            text = if (copied) "Copied!" else "Copy Code",
                             style = MaterialTheme.typography.labelSmall,
-                            color = CodePlain
+                            color = if (copied) Color(0xFF00E5C3) else CodePlain
                         )
                     }
-                }
-                TextButton(
-                    onClick = {
-                        clipboardManager.setText(AnnotatedString(code))
-                        copied = true
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    modifier = Modifier.testTag("copy_code_button_$blockIndex")
-                ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy Code",
-                        tint = if (copied) Color(0xFF00E5C3) else CodePlain,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (copied) "Copied!" else "Copy Code",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (copied) Color(0xFF00E5C3) else CodePlain
-                    )
                 }
             }
         }
