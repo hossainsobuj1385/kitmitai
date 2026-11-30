@@ -151,19 +151,23 @@ class LocalRoomRepository(
 
     override suspend fun createSessionWithUserMessage(
         userId: String,
-        promptText: String
+        promptText: String,
+        localImagePath: String
     ): Result<String> {
         return try {
             val cleanPrompt = promptText.trim().take(100_000)
-            require(cleanPrompt.isNotEmpty()) { "Prompt cannot be empty." }
+            require(cleanPrompt.isNotEmpty() || localImagePath.isNotBlank()) {
+                "Prompt or image cannot be empty."
+            }
+            val effectiveText = cleanPrompt.ifEmpty { "Analyze this image." }
             val sessionId = UUID.randomUUID().toString()
             val messageId = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
-            val title = cleanPrompt.lineSequence().firstOrNull().orEmpty()
+            val title = effectiveText.lineSequence().firstOrNull().orEmpty()
                 .trim()
-                .ifEmpty { "New Chat" }
+                .ifEmpty { "Image Chat" }
                 .take(60)
-            val preview = cleanPrompt.replace('\n', ' ').take(200)
+            val preview = effectiveText.replace('\n', ' ').take(200)
 
             dao.createSessionWithFirstMessage(
                 session = LocalSessionEntity(
@@ -179,11 +183,12 @@ class LocalRoomRepository(
                     id = messageId,
                     sessionId = sessionId,
                     role = "user",
-                    content = cleanPrompt,
+                    content = effectiveText,
                     providerName = "",
                     modelUsed = "",
                     fallbackNote = "",
-                    createdAtMillis = now
+                    createdAtMillis = now,
+                    localImagePath = localImagePath.take(500)
                 )
             )
             Result.success(sessionId)
@@ -201,24 +206,29 @@ class LocalRoomRepository(
         content: String,
         providerName: String,
         modelUsed: String,
-        fallbackNote: String
+        fallbackNote: String,
+        localImagePath: String
     ): Result<Unit> {
         return try {
             val cleanContent = content.trim().take(100_000)
-            require(cleanContent.isNotEmpty()) { "Message content cannot be empty." }
+            require(cleanContent.isNotEmpty() || localImagePath.isNotBlank()) {
+                "Message content cannot be empty."
+            }
+            val effectiveText = cleanContent.ifEmpty { "Analyze this image." }
             val now = System.currentTimeMillis()
-            val preview = cleanContent.replace('\n', ' ').take(200)
+            val preview = effectiveText.replace('\n', ' ').take(200)
 
             dao.appendMessageAndUpdateSession(
                 message = LocalMessageEntity(
                     id = UUID.randomUUID().toString(),
                     sessionId = sessionId,
                     role = role,
-                    content = cleanContent,
+                    content = effectiveText,
                     providerName = providerName.take(60),
                     modelUsed = modelUsed.take(120),
                     fallbackNote = fallbackNote.take(300),
-                    createdAtMillis = now
+                    createdAtMillis = now,
+                    localImagePath = localImagePath.take(500)
                 ),
                 preview = preview,
                 modelUsed = modelUsed.take(120),

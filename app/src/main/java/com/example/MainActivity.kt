@@ -77,7 +77,7 @@ import kotlinx.coroutines.launch
 
 private enum class MainDestination(val label: String) {
     CHAT("Chat"),
-    API_SETTINGS("API Settings")
+    API_SETTINGS("Settings")
 }
 
 class MainActivity : ComponentActivity() {
@@ -220,6 +220,7 @@ private fun KitMitAppShell(
     val pendingCheckpoint by viewModel.pendingCheckpoint.collectAsStateWithLifecycle()
     val providerHealth by viewModel.providerHealthState.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
+    val coroutineScope = rememberCoroutineScope()
 
     var isOnline by remember { mutableStateOf(checkNetworkAvailable(context)) }
     var lastAutoResumedTaskId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -373,6 +374,7 @@ private fun KitMitAppShell(
                             liveStepStatus = liveStepStatus,
                             pendingCheckpoint = pendingCheckpoint,
                             isOnline = isOnline,
+                            providerHealth = providerHealth,
                             bannerMessage = combinedBanner,
                             onDismissBanner = {
                                 onClearAuthNotice()
@@ -388,9 +390,10 @@ private fun KitMitAppShell(
                             onSelectSession = viewModel::selectSession,
                             onNewChat = viewModel::startNewChat,
                             onDeleteSession = viewModel::deleteSession,
-                            onSendMessage = { prompt ->
+                            onSendMessage = { prompt, imageAttachment ->
                                 viewModel.sendMessage(
                                     promptText = prompt,
+                                    imageAttachment = imageAttachment,
                                     isLowDataMode = themeSettings.lowDataMode,
                                     controllerProviderId = themeSettings.controllerProviderId
                                 )
@@ -415,6 +418,19 @@ private fun KitMitAppShell(
                             providerHealth = providerHealth,
                             controllerProviderId = themeSettings.controllerProviderId,
                             onSelectControllerProvider = onSelectControllerProvider,
+                            themeSettings = themeSettings,
+                            onSelectThemeMode = onSelectThemeMode,
+                            onSelectColorPalette = onSelectColorPalette,
+                            onToggleLowDataMode = onToggleLowDataMode,
+                            onClearCache = {
+                                coroutineScope.launch {
+                                    PdfExportService.cleanupExportCache(
+                                        context = context,
+                                        maxAgeMillis = 0L,
+                                        maxFilesToKeep = 0
+                                    )
+                                }
+                            },
                             bannerMessage = combinedBanner,
                             onDismissBanner = {
                                 onClearAuthNotice()

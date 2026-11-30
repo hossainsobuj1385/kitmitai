@@ -15,10 +15,14 @@ import com.example.data.model.ChatSession
 import com.example.data.model.ProviderConfig
 import com.example.data.repository.KitMitRepository
 import com.example.data.repository.SessionPersistenceRepository
+import com.example.util.ChatImageAttachment
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -273,11 +277,14 @@ class KitMitViewModel(
 
     fun sendMessage(
         promptText: String,
+        imageAttachment: ChatImageAttachment? = null,
         isLowDataMode: Boolean = false,
         controllerProviderId: String? = null
     ) {
         val trimmed = promptText.trim()
-        if (trimmed.isEmpty() || _isGenerating.value) return
+        if ((trimmed.isEmpty() && imageAttachment == null) || _isGenerating.value) return
+        val effectivePrompt = trimmed.ifEmpty { "Analyze this image and help me with it." }
+        val localImagePath = imageAttachment?.localPath.orEmpty()
 
         val providers = (providersState.value as? UiState.Success)?.data.orEmpty()
         val historySnapshot = (messagesState.value as? UiState.Success)?.data.orEmpty()
@@ -290,7 +297,11 @@ class KitMitViewModel(
             _liveStepStatus.value = null
             try {
                 val targetSessionId = if (existingSessionId.isNullOrBlank()) {
-                    val created = repository.createSessionWithUserMessage(currentUserId, trimmed)
+                    val created = repository.createSessionWithUserMessage(
+                        userId = currentUserId,
+                        promptText = effectivePrompt,
+                        localImagePath = localImagePath
+                    )
                     created.getOrElse { err ->
                         _bannerMessage.value = err.localizedMessage ?: "Failed to save chat session."
                         return@launch
@@ -312,7 +323,8 @@ class KitMitViewModel(
                         userId = currentUserId,
                         sessionId = existingSessionId,
                         role = "user",
-                        content = trimmed
+                        content = effectivePrompt,
+                        localImagePath = localImagePath
                     ).onFailure { err ->
                         _bannerMessage.value = err.localizedMessage ?: "Failed to send message."
                         return@launch
@@ -336,7 +348,7 @@ class KitMitViewModel(
                     taskId = UUID.randomUUID().toString(),
                     userId = currentUserId,
                     sessionId = targetSessionId,
-                    originalPrompt = trimmed,
+                    originalPrompt = effectivePrompt,
                     executionMode = activeMode.name,
                     manualProviderId = _selectedProviderId.value,
                     controllerProviderId = controllerProviderId,
@@ -347,21 +359,22 @@ class KitMitViewModel(
                             PlannedStep(
                                 index = 0,
                                 title = "Direct Reply",
-                                instruction = trimmed,
+                                instruction = effectivePrompt,
                                 providerId = _selectedProviderId.value ?: "",
                                 providerName = ""
                             )
                         )
                     },
                     currentStepIndex = 0,
-                    status = CheckpointStatus.RUNNING
+                    status = CheckpointStatus.RUNNING,
+                    localImagePath = localImagePath.ifBlank { null }
                 )
                 saveCheckpoint(initialCheckpoint)
 
                 if (activeMode == ExecutionMode.GUIDED_STEPS) {
                     _liveStepStatus.value = "Controller AI is planning steps & picking best models…"
                     val (controllerName, plannedSteps) = aiRouter.planGuidedSteps(
-                        prompt = trimmed,
+                        prompt = effectivePrompt,
                         history = historySnapshot,
                         providers = providers,
                         controllerProviderId = controllerProviderId,
@@ -378,14 +391,18 @@ class KitMitViewModel(
                         checkpoint = plannedCheckpoint,
                         controllerName = controllerName,
                         providers = providers,
-                        isLowDataMode = isLowDataMode
+                        isLowDataMode = isLowDataMode,
+                        imageBytes = imageAttachment?.jpegBytes,
+                        imageMimeType = imageAttachment?.mimeType ?: "image/jpeg"
                     )
                 } else {
                     runSingleTurnCheckpoint(
                         checkpoint = initialCheckpoint,
                         historySnapshot = historySnapshot,
                         providers = providers,
-                        isLowDataMode = isLowDataMode
+                        isLowDataMode = isLowDataMode,
+                        imageBytes = imageAttachment?.jpegBytes,
+                        imageMimeType = imageAttachment?.mimeType ?: "image/jpeg"
                     )
                 }
             } catch (e: CancellationException) {
@@ -422,6 +439,7 @@ class KitMitViewModel(
                 )
                 saveCheckpoint(activeCp)
 
+                val resumedImageBytes = loadImageBytesIfExists(activeCp.localImagePath)
                 if (activeCp.executionMode == ExecutionMode.GUIDED_STEPS.name) {
                     val readyCp = if (activeCp.steps.isEmpty()) {
                         _liveStepStatus.value = "Controller AI is resuming & planning steps…"
@@ -443,14 +461,16 @@ class KitMitViewModel(
                         checkpoint = readyCp,
                         controllerName = controllerName,
                         providers = providers,
-                        isLowDataMode = isLowDataMode
+                        isLowDataMode = isLowDataMode,
+                        imageBytes = resumedImageBytes
                     )
                 } else {
                     runSingleTurnCheckpoint(
                         checkpoint = activeCp,
                         historySnapshot = historySnapshot,
                         providers = providers,
-                        isLowDataMode = isLowDataMode
+                        isLowDataMode = isLowDataMode,
+                        imageBytes = resumedImageBytes
                     )
                 }
             } catch (e: CancellationException) {
@@ -462,11 +482,23 @@ class KitMitViewModel(
         }
     }
 
+    private suspend fun loadImageBytesIfExists(localPath: String?): ByteArray? {
+        if (localPath.isNullOrBlank()) return null
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(localPath)
+                if (file.exists()) file.readBytes() else null
+            }.getOrNull()
+        }
+    }
+
     private suspend fun runSingleTurnCheckpoint(
         checkpoint: TaskCheckpoint,
         historySnapshot: List<ChatMessage>,
         providers: List<ProviderConfig>,
-        isLowDataMode: Boolean
+        isLowDataMode: Boolean,
+        imageBytes: ByteArray? = null,
+        imageMimeType: String = "image/jpeg"
     ) {
         val isFinal = checkpoint.executionMode == ExecutionMode.FINAL_CLOUD.name
         val aiResult = aiRouter.generateReply(
@@ -475,7 +507,9 @@ class KitMitViewModel(
             providers = providers,
             manualProviderId = checkpoint.manualProviderId,
             isFinalPromptMode = isFinal,
-            isLowDataMode = isLowDataMode
+            isLowDataMode = isLowDataMode,
+            imageBytes = imageBytes,
+            imageMimeType = imageMimeType
         )
 
         aiResult.onSuccess { reply ->
@@ -525,7 +559,9 @@ class KitMitViewModel(
         checkpoint: TaskCheckpoint,
         controllerName: String,
         providers: List<ProviderConfig>,
-        isLowDataMode: Boolean
+        isLowDataMode: Boolean,
+        imageBytes: ByteArray? = null,
+        imageMimeType: String = "image/jpeg"
     ) {
         var workingCp = checkpoint
         val steps = workingCp.steps.toMutableList()
@@ -547,7 +583,9 @@ class KitMitViewModel(
                 priorStepsSummary = priorSummary,
                 originalPrompt = workingCp.originalPrompt,
                 providers = providers,
-                isLowDataMode = isLowDataMode
+                isLowDataMode = isLowDataMode,
+                imageBytes = if (idx == 0) imageBytes else null,
+                imageMimeType = imageMimeType
             )
 
             val reply = stepResult.getOrElse { err ->

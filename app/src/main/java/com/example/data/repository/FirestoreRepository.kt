@@ -298,13 +298,16 @@ class FirestoreRepository(
 
     override suspend fun createSessionWithUserMessage(
         userId: String,
-        promptText: String
+        promptText: String,
+        localImagePath: String
     ): Result<String> {
         var path = "users/$userId/sessions"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch." }
-            val cleanPrompt = promptText.trim().take(100_000)
+            val cleanPrompt = promptText.trim().take(100_000).ifEmpty {
+                if (localImagePath.isNotBlank()) "Analyze this image." else ""
+            }
             require(cleanPrompt.isNotEmpty()) { "Prompt cannot be empty." }
 
             val title = cleanPrompt.lineSequence().firstOrNull().orEmpty()
@@ -360,14 +363,17 @@ class FirestoreRepository(
         content: String,
         providerName: String,
         modelUsed: String,
-        fallbackNote: String
+        fallbackNote: String,
+        localImagePath: String
     ): Result<Unit> {
         val path = "users/$userId/sessions/$sessionId/messages"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch." }
             require(sessionId.isNotBlank()) { "Session ID cannot be blank." }
-            val cleanContent = content.trim().take(100_000)
+            val cleanContent = content.trim().take(100_000).ifEmpty {
+                if (localImagePath.isNotBlank()) "Analyze this image." else ""
+            }
             require(cleanContent.isNotEmpty()) { "Message content cannot be empty." }
 
             val sessionRef = db.collection("users").document(uid)

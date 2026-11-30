@@ -14,7 +14,11 @@ interface KitMitRepository {
     suspend fun toggleProviderActive(userId: String, providerId: String, active: Boolean): Result<Unit>
     suspend fun swapProviderPriorities(userId: String, first: ProviderConfig, second: ProviderConfig): Result<Unit>
     suspend fun deleteProvider(userId: String, providerId: String): Result<Unit>
-    suspend fun createSessionWithUserMessage(userId: String, promptText: String): Result<String>
+    suspend fun createSessionWithUserMessage(
+        userId: String,
+        promptText: String,
+        localImagePath: String = ""
+    ): Result<String>
     suspend fun appendMessageToSession(
         userId: String,
         sessionId: String,
@@ -22,7 +26,8 @@ interface KitMitRepository {
         content: String,
         providerName: String = "",
         modelUsed: String = "",
-        fallbackNote: String = ""
+        fallbackNote: String = "",
+        localImagePath: String = ""
     ): Result<Unit>
     suspend fun deleteSession(userId: String, sessionId: String): Result<Unit>
 }

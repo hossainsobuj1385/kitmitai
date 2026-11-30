@@ -1,7 +1,9 @@
 package com.example.ui.chat
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -10,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,34 +32,31 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Forum
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
@@ -73,31 +74,30 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -109,22 +109,29 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.ai.ProviderHealthRecord
 import com.example.data.local.TaskCheckpoint
 import com.example.data.model.ChatMessage
 import com.example.data.model.ChatSession
 import com.example.data.model.ProviderConfig
 import com.example.data.model.ProviderType
 import com.example.ui.components.MarkdownMessageContent
+import com.example.ui.components.ModelSwitcherBottomSheet
+import com.example.ui.components.UnifiedSettingsSheet
 import com.example.ui.components.WebAppRunnerSheet
 import com.example.ui.components.WebRunnerSource
 import com.example.ui.theme.AppColorPalette
 import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.ThemeSettings
+import com.example.util.ChatImageAttachment
+import com.example.util.ImageAttachmentHelper
 import com.example.util.PdfExportService
 import com.example.viewmodel.ExecutionMode
 import com.example.viewmodel.UiState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -143,6 +150,7 @@ fun ChatScreen(
     liveStepStatus: String? = null,
     pendingCheckpoint: TaskCheckpoint? = null,
     isOnline: Boolean = true,
+    providerHealth: Map<String, ProviderHealthRecord> = emptyMap(),
     bannerMessage: String?,
     onDismissBanner: () -> Unit,
     onSelectProvider: (String?) -> Unit,
@@ -155,7 +163,7 @@ fun ChatScreen(
     onSelectSession: (String?) -> Unit,
     onNewChat: () -> Unit,
     onDeleteSession: (String) -> Unit,
-    onSendMessage: (String) -> Unit,
+    onSendMessage: (String, ChatImageAttachment?) -> Unit,
     onResumeCheckpoint: () -> Unit = {},
     onDiscardCheckpoint: () -> Unit = {},
     onOpenApiSettings: () -> Unit,
@@ -169,11 +177,35 @@ fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     var historySearchQuery by remember { mutableStateOf("") }
     var showProviderMenu by remember { mutableStateOf(false) }
+    var showModelSwitcherSheet by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var showThemeSheet by remember { mutableStateOf(false) }
+    var pendingImageAttachment by remember { mutableStateOf<ChatImageAttachment?>(null) }
+    var isPreparingImage by remember { mutableStateOf(false) }
     var activeWebRunnerSource by remember { mutableStateOf<WebRunnerSource?>(null) }
     var exportFeedback by remember { mutableStateOf<String?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<ChatSession?>(null) }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isPreparingImage = true
+                ImageAttachmentHelper.prepareFromUri(context, uri)
+                    .onSuccess { attachment ->
+                        pendingImageAttachment?.let { old ->
+                            ImageAttachmentHelper.deleteImageFile(old.localPath)
+                        }
+                        pendingImageAttachment = attachment
+                    }
+                    .onFailure { err ->
+                        exportFeedback = err.localizedMessage ?: "Failed to load selected gallery image"
+                    }
+                isPreparingImage = false
+            }
+        }
+    }
 
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
@@ -761,8 +793,8 @@ fun ChatScreen(
                             modifier = Modifier.testTag("open_theme_customizer_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Palette,
-                                contentDescription = "Customize theme & performance"
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "All Settings: models, theme & battery"
                             )
                         }
                         IconButton(
@@ -860,7 +892,7 @@ fun ChatScreen(
                                         onSelectSession = onSelectSession,
                                         onOpenHistory = { scope.launch { drawerState.open() } },
                                         onSelectStarterPrompt = { starter ->
-                                            onSendMessage(starter)
+                                            onSendMessage(starter, null)
                                         },
                                         onOpenApiSettings = onOpenApiSettings
                                     )
@@ -1154,20 +1186,120 @@ fun ChatScreen(
                                 }
                             }
 
+                            if (isPreparingImage || pendingImageAttachment != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("pending_image_preview")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (isPreparingImage) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(28.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Text(
+                                                text = "Preparing gallery image (low MB)…",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            val attachment = pendingImageAttachment!!
+                                            val previewBitmap by produceState<Bitmap?>(null, attachment.localPath) {
+                                                value = withContext(Dispatchers.IO) {
+                                                    ImageAttachmentHelper.decodePreviewBitmap(attachment.localPath)
+                                                }
+                                            }
+                                            if (previewBitmap != null) {
+                                                Image(
+                                                    bitmap = previewBitmap!!.asImageBitmap(),
+                                                    contentDescription = "Selected gallery photo",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "Gallery Photo Ready",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "Compressed (${(attachment.jpegBytes.size / 1024).coerceAtLeast(1)} KB) • Tap send or add a question",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    ImageAttachmentHelper.deleteImageFile(attachment.localPath)
+                                                    pendingImageAttachment = null
+                                                },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("remove_pending_image_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Remove attached photo"
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            val canSend = (inputText.isNotBlank() || pendingImageAttachment != null) &&
+                                !isGenerating &&
+                                !isPreparingImage
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                Surface(
+                                    onClick = {
+                                        galleryPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    enabled = !isGenerating && !isPreparingImage,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("attach_gallery_image_button")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AddPhotoAlternate,
+                                            contentDescription = "Attach photo from gallery",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+
                                 OutlinedTextField(
                                     value = inputText,
                                     onValueChange = { inputText = it },
                                     placeholder = {
                                         Text(
-                                            when (executionMode) {
-                                                ExecutionMode.FINAL_CLOUD -> "Write or paste your Final Prompt for Cloud AI…"
-                                                ExecutionMode.GUIDED_STEPS -> "Goal for Controller AI (auto-picks best models step-by-step)…"
-                                                ExecutionMode.IDEA_APIS -> "Brainstorm ideas step-by-step (Gemini / ChatGPT)…"
+                                            when {
+                                                pendingImageAttachment != null -> "Ask about this photo (or tap Send)…"
+                                                executionMode == ExecutionMode.FINAL_CLOUD -> "Write or paste your Final Prompt for Cloud AI…"
+                                                executionMode == ExecutionMode.GUIDED_STEPS -> "Goal for Controller AI (auto-picks best models step-by-step)…"
+                                                else -> "Brainstorm ideas step-by-step (Gemini / ChatGPT)…"
                                             }
                                         )
                                     },
@@ -1184,10 +1316,12 @@ fun ChatScreen(
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(
                                         onSend = {
-                                            if (inputText.isNotBlank() && !isGenerating) {
+                                            if (canSend) {
                                                 val prompt = inputText
+                                                val attachment = pendingImageAttachment
                                                 inputText = ""
-                                                onSendMessage(prompt)
+                                                pendingImageAttachment = null
+                                                onSendMessage(prompt, attachment)
                                             }
                                         }
                                     ),
@@ -1198,14 +1332,16 @@ fun ChatScreen(
 
                                 Surface(
                                     onClick = {
-                                        if (inputText.isNotBlank() && !isGenerating) {
+                                        if (canSend) {
                                             val prompt = inputText
+                                            val attachment = pendingImageAttachment
                                             inputText = ""
-                                            onSendMessage(prompt)
+                                            pendingImageAttachment = null
+                                            onSendMessage(prompt, attachment)
                                         }
                                     },
-                                    enabled = inputText.isNotBlank() && !isGenerating,
-                                    color = if (inputText.isNotBlank() && !isGenerating) {
+                                    enabled = canSend,
+                                    color = if (canSend) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
                                         MaterialTheme.colorScheme.surfaceVariant
@@ -1226,7 +1362,7 @@ fun ChatScreen(
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Rounded.Send,
                                                 contentDescription = "Send message",
-                                                tint = if (inputText.isNotBlank()) {
+                                                tint = if (canSend) {
                                                     MaterialTheme.colorScheme.onPrimary
                                                 } else {
                                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -1234,6 +1370,80 @@ fun ChatScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+
+                            // Bottom Model Switcher Bar (shows Default or active model; tap to open all models & priorities)
+                            val bottomModelLabel = when {
+                                executionMode == ExecutionMode.FINAL_CLOUD -> "Cloud AI (Final)"
+                                executionMode == ExecutionMode.GUIDED_STEPS -> {
+                                    val ctrl = providers.firstOrNull { it.id == themeSettings.controllerProviderId }?.name ?: "Auto"
+                                    "Guided ($ctrl)"
+                                }
+                                selectedProvider != null -> "#${selectedProvider.priority} ${selectedProvider.name}"
+                                else -> "Default • Auto-Switch ($externalActiveCount)"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    onClick = { showModelSwitcherSheet = true },
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .border(
+                                            1.dp,
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.38f),
+                                            RoundedCornerShape(50)
+                                        )
+                                        .testTag("bottom_model_switcher_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SwapHoriz,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = bottomModelLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 220.dp)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Switch AI model",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                TextButton(
+                                    onClick = { showThemeSheet = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("bottom_all_settings_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "All Settings",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
                                 }
                             }
                         }
@@ -1250,12 +1460,46 @@ fun ChatScreen(
         )
     }
 
+    if (showModelSwitcherSheet) {
+        ModelSwitcherBottomSheet(
+            providers = providers,
+            providerHealth = providerHealth,
+            selectedProviderId = selectedProviderId,
+            controllerProviderId = themeSettings.controllerProviderId,
+            executionMode = executionMode,
+            onSelectDefault = {
+                onSelectExecutionMode(ExecutionMode.IDEA_APIS)
+                onSelectProvider(null)
+            },
+            onSelectFinalCloud = {
+                onSelectExecutionMode(ExecutionMode.FINAL_CLOUD)
+            },
+            onSelectGuidedSteps = {
+                onSelectExecutionMode(ExecutionMode.GUIDED_STEPS)
+            },
+            onSelectProvider = { chosen ->
+                if (chosen.resolvedType == ProviderType.FIREBASE_AI) {
+                    onSelectExecutionMode(ExecutionMode.FINAL_CLOUD)
+                } else {
+                    onSelectExecutionMode(ExecutionMode.IDEA_APIS)
+                    onSelectProvider(chosen.id)
+                }
+            },
+            onOpenApiSettings = onOpenApiSettings,
+            onDismiss = { showModelSwitcherSheet = false }
+        )
+    }
+
     if (showThemeSheet) {
-        ThemeCustomizerSheet(
+        UnifiedSettingsSheet(
             themeSettings = themeSettings,
+            providers = providers,
             onSelectThemeMode = onSelectThemeMode,
             onSelectColorPalette = onSelectColorPalette,
             onToggleLowDataMode = onToggleLowDataMode,
+            onSelectControllerProvider = onSelectControllerProvider,
+            onOpenModelSwitcher = { showModelSwitcherSheet = true },
+            onOpenApiSettings = onOpenApiSettings,
             onClearCache = {
                 scope.launch {
                     val deleted = PdfExportService.cleanupExportCache(
@@ -1284,9 +1528,21 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Save the current chat directly to your device or share it.",
+                        text = "Print or save the active chat thread with all text & code blocks preserved.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    ExportOptionCard(
+                        icon = Icons.Rounded.Print,
+                        title = "Print / System PDF (Print Framework)",
+                        subtitle = "Preview, print, or Save as PDF preserving all text & code blocks",
+                        onClick = {
+                            showExportDialog = false
+                            PdfExportService.printActiveChatPdf(context, activeSession, messages)
+                                .onSuccess { exportFeedback = "Opened Android Print & PDF Preview" }
+                                .onFailure { err -> exportFeedback = err.localizedMessage ?: "Print PDF failed" }
+                        },
+                        modifier = Modifier.testTag("export_print_framework_pdf_button")
                     )
                     ExportOptionCard(
                         icon = Icons.Rounded.PictureAsPdf,
@@ -1444,12 +1700,34 @@ private fun MessageBubbleCard(
                 shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
                 modifier = Modifier.widthIn(max = 560.dp)
             ) {
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
-                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (message.localImagePath.isNotBlank()) {
+                        val userPhotoBitmap by produceState<Bitmap?>(null, message.localImagePath) {
+                            value = withContext(Dispatchers.IO) {
+                                ImageAttachmentHelper.decodePreviewBitmap(message.localImagePath)
+                            }
+                        }
+                        if (userPhotoBitmap != null) {
+                            Image(
+                                bitmap = userPhotoBitmap!!.asImageBitmap(),
+                                contentDescription = "Attached gallery photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .widthIn(max = 260.dp)
+                                    .height(170.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                        }
+                    }
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
             }
         } else {
             Card(
@@ -1761,298 +2039,8 @@ private fun ChatEmptyState(
             TextButton(onClick = onOpenApiSettings) {
                 Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Configure up to 10 Free AI APIs in API Settings")
+                Text("Configure unlimited Free AI APIs in Settings")
             }
         }
     }
 }
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ThemeCustomizerSheet(
-    themeSettings: ThemeSettings,
-    onSelectThemeMode: (ThemeMode) -> Unit,
-    onSelectColorPalette: (AppColorPalette) -> Unit,
-    onToggleLowDataMode: (Boolean) -> Unit,
-    onClearCache: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = "Appearance & Performance",
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    Text(
-                        text = "Customize colors, save battery, and reduce mobile data (MB)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Icon(
-                    imageVector = Icons.Rounded.Palette,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Brightness Mode",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ThemeMode.entries.forEach { mode ->
-                        val isSelected = themeSettings.mode == mode
-                        val icon = when (mode) {
-                            ThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
-                            ThemeMode.LIGHT -> Icons.Rounded.LightMode
-                            ThemeMode.DARK -> Icons.Rounded.DarkMode
-                        }
-                        Surface(
-                            onClick = { onSelectThemeMode(mode) },
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .border(
-                                    1.5.dp,
-                                    if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                                    },
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .testTag("theme_mode_${mode.name.lowercase()}")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = "${mode.label} mode",
-                                    tint = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                                Text(
-                                    text = mode.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Color Palette",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppColorPalette.entries.forEach { palette ->
-                        val isSelected = themeSettings.palette == palette
-                        Surface(
-                            onClick = { onSelectColorPalette(palette) },
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(
-                                    1.5.dp,
-                                    if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                    },
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .testTag("palette_option_${palette.name.lowercase()}")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(palette.primaryPreviewHex))
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(palette.secondaryPreviewHex))
-                                        )
-                                    }
-                                    Text(
-                                        text = palette.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
-                                }
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected palette",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Battery, Speed & Storage",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Surface(
-                    onClick = { onToggleLowDataMode(!themeSettings.lowDataMode) },
-                    color = if (themeSettings.lowDataMode) {
-                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                            RoundedCornerShape(14.dp)
-                        )
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Low Data (Low MB) & Battery Saver",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                text = "Trims chat context & caps reply size for faster loads, less MB, and lower battery drain",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = themeSettings.lowDataMode,
-                            onCheckedChange = onToggleLowDataMode,
-                            modifier = Modifier.testTag("low_data_battery_switch")
-                        )
-                    }
-                }
-
-                Surface(
-                    onClick = {
-                        onClearCache()
-                        onDismiss()
-                    },
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
-                            RoundedCornerShape(14.dp)
-                        )
-                        .testTag("clear_export_cache_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Clear temporary cache",
-                            tint = MaterialTheme.colorScheme.secondary
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Clear Temp Export Cache",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = "Removes temporary shared PDF/text files to free phone storage",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-        }
-    }
-}
-

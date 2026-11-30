@@ -32,6 +32,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Visibility
@@ -77,6 +79,10 @@ import com.example.data.ai.ProviderHealthRecord
 import com.example.data.model.FreeProviderPresets
 import com.example.data.model.ProviderConfig
 import com.example.data.model.ProviderType
+import com.example.ui.components.UnifiedSettingsSheet
+import com.example.ui.theme.AppColorPalette
+import com.example.ui.theme.ThemeMode
+import com.example.ui.theme.ThemeSettings
 import com.example.viewmodel.UiState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,6 +92,11 @@ fun ApiSettingsScreen(
     providerHealth: Map<String, ProviderHealthRecord> = emptyMap(),
     controllerProviderId: String? = null,
     onSelectControllerProvider: (String?) -> Unit = {},
+    themeSettings: ThemeSettings = ThemeSettings(),
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
+    onSelectColorPalette: (AppColorPalette) -> Unit = {},
+    onToggleLowDataMode: (Boolean) -> Unit = {},
+    onClearCache: () -> Unit = {},
     bannerMessage: String?,
     onDismissBanner: () -> Unit,
     onSaveProvider: (ProviderConfig, () -> Unit) -> Unit,
@@ -103,6 +114,7 @@ fun ApiSettingsScreen(
     var showEditorSheet by remember { mutableStateOf(false) }
     var providerPendingDelete by remember { mutableStateOf<ProviderConfig?>(null) }
     var showFreeGuide by remember { mutableStateOf(false) }
+    var showThemeAndAppSheet by remember { mutableStateOf(false) }
 
     val providers = (providersState as? UiState.Success)?.data.orEmpty()
     val controllerProvider = remember(providers, controllerProviderId) {
@@ -116,17 +128,29 @@ fun ApiSettingsScreen(
                 title = {
                     Column {
                         Text(
-                            text = "API Settings",
+                            text = "Settings & AI Models",
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "${providers.size} AI Providers Configured (Unlimited)",
+                            text = "${providers.size} AI Providers • ${themeSettings.mode.label} • ${themeSettings.palette.label}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showThemeAndAppSheet = true },
+                        modifier = Modifier.testTag("settings_tab_theme_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = "Theme, Palette & Battery Settings",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(50),
@@ -323,6 +347,59 @@ fun ApiSettingsScreen(
                     }
                 }
 
+                // Theme, Color Palette & Battery Saver Setup Card
+                Surface(
+                    onClick = { showThemeAndAppSheet = true },
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                            RoundedCornerShape(14.dp)
+                        )
+                        .testTag("settings_theme_customization_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Theme, Palette & Performance",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${themeSettings.mode.label} • ${themeSettings.palette.label}" +
+                                        if (themeSettings.lowDataMode) " • Low Data ON" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        TextButton(onClick = { showThemeAndAppSheet = true }) {
+                            Text("Customize")
+                        }
+                    }
+                }
+
                 when (providersState) {
                     is UiState.Loading -> {
                         Box(
@@ -452,6 +529,21 @@ fun ApiSettingsScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (showThemeAndAppSheet) {
+        UnifiedSettingsSheet(
+            themeSettings = themeSettings,
+            providers = providers,
+            onSelectThemeMode = onSelectThemeMode,
+            onSelectColorPalette = onSelectColorPalette,
+            onToggleLowDataMode = onToggleLowDataMode,
+            onSelectControllerProvider = onSelectControllerProvider,
+            onOpenModelSwitcher = null,
+            onOpenApiSettings = null,
+            onClearCache = onClearCache,
+            onDismiss = { showThemeAndAppSheet = false }
         )
     }
 }

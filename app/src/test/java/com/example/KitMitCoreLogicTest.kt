@@ -520,4 +520,152 @@ class KitMitCoreLogicTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test
+    fun `local room repository and checkpoint store persist localImagePath for gallery photos`() = runTest {
+        val fakeImagePath = "/data/user/0/com.kitmit.ai/files/chat_images/sample.jpg"
+        val sessionId = repo.createSessionWithUserMessage(
+            userId = "local",
+            promptText = "",
+            localImagePath = fakeImagePath
+        ).getOrThrow()
+
+        val msgs = repo.observeMessages("local", sessionId).first()
+        assertEquals(1, msgs.size)
+        assertEquals("Analyze this image.", msgs[0].content)
+        assertEquals(fakeImagePath, msgs[0].localImagePath)
+
+        val store = TaskCheckpointStore(context)
+        store.clear()
+        val cp = TaskCheckpoint(
+            taskId = "img_task_1",
+            userId = "local",
+            sessionId = sessionId,
+            originalPrompt = "Analyze this image.",
+            executionMode = ExecutionMode.IDEA_APIS.name,
+            manualProviderId = null,
+            controllerProviderId = null,
+            steps = emptyList(),
+            currentStepIndex = 0,
+            status = CheckpointStatus.PAUSED_ERROR,
+            lastError = "Offline",
+            localImagePath = fakeImagePath
+        )
+        store.save(cp)
+        val restored = store.loadForUser("local")!!
+        assertEquals(fakeImagePath, restored.localImagePath)
+        store.clear()
+
+        assertNull(com.example.util.ImageAttachmentHelper.decodePreviewBitmap(""))
+        assertNull(com.example.util.ImageAttachmentHelper.decodePreviewBitmap("/nonexistent/path/img.jpg"))
+    }
+
+    @Test
+    fun `pdf export preserves all text, indentation, language tags, and unclosed code blocks`() {
+        val markdown = """
+            # Architecture Overview
+            Intro paragraph with **bold** and `inline`.
+
+            ```kotlin
+            fun main() {
+                println("Preserved")
+            }
+            ```
+
+            Closing summary line.
+
+            ```python
+            def unclosed_block():
+                return 42
+        """.trimIndent()
+
+        val segments = PdfExportService.splitMarkdownForPdf(markdown)
+        val codeSegments = segments.filter { it.isCode }
+        assertEquals(2, codeSegments.size)
+        assertEquals("kotlin", codeSegments[0].language)
+        assertTrue(codeSegments[0].text.contains("    println(\"Preserved\")"))
+        assertEquals("python", codeSegments[1].language)
+        assertTrue(codeSegments[1].text.contains("    return 42"))
+
+        val proseText = segments.filter { !it.isCode }.joinToString("\n") { it.text }
+        assertTrue(proseText.contains("Architecture Overview"))
+        assertTrue(proseText.contains("Closing summary line."))
+    }
+
+    @Test
+    fun `pdf page planner paginates large text and code blocks across pages without loss`() {
+        val manyLines = (1..90).joinToString("\n") { idx -> "    val item$idx = $idx * 2" }
+        val messages = listOf(
+            ChatMessage(id = "u1", role = "user", content = "Generate a large Kotlin module"),
+            ChatMessage(
+                id = "a1",
+                role = "assistant",
+                providerName = "Gemini 1",
+                modelUsed = "gemini-2.5-flash",
+                content = "Here is the complete module:\n\n```kotlin\n$manyLines\n```\n\nAll 90 items included."
+            )
+        )
+
+        val pages = PdfExportService.planPdfPages(
+            documentTitle = "Large Kotlin Module",
+            messages = messages,
+            pageWidth = PdfExportService.DEFAULT_PAGE_WIDTH,
+            pageHeight = PdfExportService.DEFAULT_PAGE_HEIGHT,
+            dateStr = "Nov 29, 2026"
+        )
+
+        assertTrue(pages.size >= 2)
+        val allCodeLines = pages.flatMap { page ->
+            page.commands.filterIsInstance<PdfExportService.PdfDrawCommand.CodeBlock>()
+                .flatMap { it.lines }
+        }
+        assertTrue(allCodeLines.any { it.contains("val item1 = 1 * 2") })
+        assertTrue(allCodeLines.any { it.contains("val item90 = 90 * 2") })
+        val allTextLines = pages.flatMap { page ->
+            page.commands.filterIsInstance<PdfExportService.PdfDrawCommand.TextLine>()
+                .map { it.text }
+        }
+        assertTrue(allTextLines.any { it.contains("All 90 items included.") })
+    }
+
+    @Test
+    fun `printing framework adapter lays out structured pages and printActiveChatPdf dispatches PrintManager`() {
+        val emptyResult = PdfExportService.printActiveChatPdf(context, null, emptyList())
+        assertTrue(emptyResult.isFailure)
+
+        val session = ChatSession(id = "s_print", title = "Print Framework Demo")
+        val codeLines = (1..75).joinToString("\n") { "    val step$it = $it" }
+        val messages = listOf(
+            ChatMessage(id = "m1", sessionId = "s_print", role = "user", content = "Show Hello World in Kotlin"),
+            ChatMessage(
+                id = "m2",
+                sessionId = "s_print",
+                role = "assistant",
+                providerName = "KitMit Cloud AI",
+                modelUsed = "gemini-3.8-flash",
+                content = "Sure:\n```kotlin\n$codeLines\n```\nDone!"
+            )
+        )
+
+        val adapter = PdfExportService.ChatThreadPrintDocumentAdapter(
+            context = context,
+            documentTitle = session.title,
+            messages = messages
+        )
+        val attrs = android.print.PrintAttributes.Builder()
+            .setMediaSize(android.print.PrintAttributes.MediaSize.ISO_A4)
+            .setColorMode(android.print.PrintAttributes.COLOR_MODE_COLOR)
+            .setMinMargins(android.print.PrintAttributes.Margins.NO_MARGINS)
+            .build()
+
+        val (info, changed) = adapter.layoutDocument(attrs)
+        assertTrue(changed)
+        assertTrue(info.pageCount >= 2)
+        assertEquals("print_framework_demo.pdf", info.name)
+        assertEquals(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT, info.contentType)
+        adapter.onFinish()
+
+        val printResult = PdfExportService.printActiveChatPdf(context, session, messages)
+        assertTrue(printResult.isSuccess)
+    }
 }

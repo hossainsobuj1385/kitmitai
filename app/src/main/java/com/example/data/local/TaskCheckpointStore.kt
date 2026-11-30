@@ -34,6 +34,7 @@ data class TaskCheckpoint(
     val currentStepIndex: Int,
     val status: CheckpointStatus,
     val lastError: String? = null,
+    val localImagePath: String? = null,
     val updatedAtMillis: Long = System.currentTimeMillis()
 ) {
     val totalSteps: Int get() = steps.size.coerceAtLeast(1)
@@ -102,6 +103,7 @@ class TaskCheckpointStore(private val context: Context) {
             put("currentStepIndex", cp.currentStepIndex)
             put("status", cp.status.name)
             put("lastError", cp.lastError ?: JSONObject.NULL)
+            put("localImagePath", cp.localImagePath ?: JSONObject.NULL)
             put("updatedAtMillis", cp.updatedAtMillis)
             put(
                 "steps",
@@ -157,6 +159,7 @@ class TaskCheckpointStore(private val context: Context) {
                 currentStepIndex = json.optInt("currentStepIndex", 0),
                 status = status,
                 lastError = json.optNullableString("lastError"),
+                localImagePath = json.optNullableString("localImagePath"),
                 updatedAtMillis = json.optLong("updatedAtMillis", System.currentTimeMillis())
             )
         }

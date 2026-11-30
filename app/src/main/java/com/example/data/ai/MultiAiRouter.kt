@@ -1,5 +1,7 @@
 package com.example.data.ai
 
+import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.Log
 import com.example.data.local.PlannedStep
 import com.example.data.model.ChatMessage
@@ -86,7 +88,9 @@ class MultiAiRouter(
         providers: List<ProviderConfig>,
         manualProviderId: String?,
         isFinalPromptMode: Boolean,
-        isLowDataMode: Boolean = false
+        isLowDataMode: Boolean = false,
+        imageBytes: ByteArray? = null,
+        imageMimeType: String = "image/jpeg"
     ): Result<AiGenerationResult> {
         val candidates = if (modelManager != null) {
             val ranked = modelManager.resolveOrderedCandidates(
@@ -161,9 +165,9 @@ class MultiAiRouter(
         for (provider in candidates) {
             try {
                 val replyText = when (provider.resolvedType) {
-                    ProviderType.FIREBASE_AI -> invokeFirebaseAi(provider, prompt, history, isLowDataMode)
-                    ProviderType.OPENAI_COMPATIBLE -> invokeOpenAiCompatible(provider, prompt, history, isLowDataMode)
-                    ProviderType.GEMINI_REST -> invokeGeminiRest(provider, prompt, history, isLowDataMode)
+                    ProviderType.FIREBASE_AI -> invokeFirebaseAi(provider, prompt, history, isLowDataMode, imageBytes)
+                    ProviderType.OPENAI_COMPATIBLE -> invokeOpenAiCompatible(provider, prompt, history, isLowDataMode, imageBytes, imageMimeType)
+                    ProviderType.GEMINI_REST -> invokeGeminiRest(provider, prompt, history, isLowDataMode, imageBytes, imageMimeType)
                 }
 
                 modelManager?.recordSuccess(provider.id)
@@ -280,7 +284,9 @@ class MultiAiRouter(
         priorStepsSummary: String,
         originalPrompt: String,
         providers: List<ProviderConfig>,
-        isLowDataMode: Boolean
+        isLowDataMode: Boolean,
+        imageBytes: ByteArray? = null,
+        imageMimeType: String = "image/jpeg"
     ): Result<AiGenerationResult> {
         val activeWorkers = modelManager?.resolveActiveWorkers(providers) ?: providers
             .filter { it.active }
@@ -312,9 +318,9 @@ class MultiAiRouter(
         for (worker in candidates) {
             try {
                 val replyText = when (worker.resolvedType) {
-                    ProviderType.FIREBASE_AI -> invokeFirebaseAi(worker, stepPrompt, emptyList(), isLowDataMode)
-                    ProviderType.OPENAI_COMPATIBLE -> invokeOpenAiCompatible(worker, stepPrompt, emptyList(), isLowDataMode)
-                    ProviderType.GEMINI_REST -> invokeGeminiRest(worker, stepPrompt, emptyList(), isLowDataMode)
+                    ProviderType.FIREBASE_AI -> invokeFirebaseAi(worker, stepPrompt, emptyList(), isLowDataMode, imageBytes)
+                    ProviderType.OPENAI_COMPATIBLE -> invokeOpenAiCompatible(worker, stepPrompt, emptyList(), isLowDataMode, imageBytes, imageMimeType)
+                    ProviderType.GEMINI_REST -> invokeGeminiRest(worker, stepPrompt, emptyList(), isLowDataMode, imageBytes, imageMimeType)
                 }
                 modelManager?.recordSuccess(worker.id)
                 val note = if (failedNotes.isNotEmpty()) {
@@ -455,7 +461,8 @@ class MultiAiRouter(
         provider: ProviderConfig,
         prompt: String,
         history: List<ChatMessage>,
-        isLowDataMode: Boolean
+        isLowDataMode: Boolean,
+        imageBytes: ByteArray? = null
     ): String {
         val model = getFirebaseModel(provider.modelName, isLowDataMode)
         val recentHistory = compactHistory(history, isLowDataMode).map { msg ->
@@ -463,9 +470,27 @@ class MultiAiRouter(
             content(role) { text(msg.content) }
         }
         val timeoutMs = if (isLowDataMode) 35_000L else 55_000L
-        val response = withTimeout(timeoutMs) {
-            val chat = model.startChat(history = recentHistory)
-            chat.sendMessage(prompt)
+        val bitmap = if (imageBytes != null && imageBytes.isNotEmpty()) {
+            BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
+        } else {
+            null
+        }
+        val response = try {
+            withTimeout(timeoutMs) {
+                val chat = model.startChat(history = recentHistory)
+                if (bitmap != null) {
+                    chat.sendMessage(
+                        content("user") {
+                            image(bitmap)
+                            text(prompt)
+                        }
+                    )
+                } else {
+                    chat.sendMessage(prompt)
+                }
+            }
+        } finally {
+            bitmap?.recycle()
         }
         val text = response.text?.trim().orEmpty()
         if (text.isBlank()) {
@@ -478,7 +503,9 @@ class MultiAiRouter(
         provider: ProviderConfig,
         prompt: String,
         history: List<ChatMessage>,
-        isLowDataMode: Boolean
+        isLowDataMode: Boolean,
+        imageBytes: ByteArray? = null,
+        imageMimeType: String = "image/jpeg"
     ): String = withContext(Dispatchers.IO) {
         val base = provider.baseUrl.trim().trimEnd('/')
         val endpoint = if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
@@ -508,7 +535,31 @@ class MultiAiRouter(
             put(
                 JSONObject().apply {
                     put("role", "user")
-                    put("content", prompt)
+                    if (imageBytes != null && imageBytes.isNotEmpty()) {
+                        val b64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+                        put(
+                            "content",
+                            JSONArray().apply {
+                                put(
+                                    JSONObject().apply {
+                                        put("type", "text")
+                                        put("text", prompt)
+                                    }
+                                )
+                                put(
+                                    JSONObject().apply {
+                                        put("type", "image_url")
+                                        put(
+                                            "image_url",
+                                            JSONObject().put("url", "data:$imageMimeType;base64,$b64")
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    } else {
+                        put("content", prompt)
+                    }
                 }
             )
         }
@@ -554,7 +605,9 @@ class MultiAiRouter(
         provider: ProviderConfig,
         prompt: String,
         history: List<ChatMessage>,
-        isLowDataMode: Boolean
+        isLowDataMode: Boolean,
+        imageBytes: ByteArray? = null,
+        imageMimeType: String = "image/jpeg"
     ): String = withContext(Dispatchers.IO) {
         val base = provider.baseUrl.trim().trimEnd('/').ifBlank {
             "https://generativelanguage.googleapis.com/v1beta"
@@ -577,7 +630,24 @@ class MultiAiRouter(
             put(
                 JSONObject().apply {
                     put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    put(
+                        "parts",
+                        JSONArray().apply {
+                            put(JSONObject().put("text", prompt))
+                            if (imageBytes != null && imageBytes.isNotEmpty()) {
+                                val b64 = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
+                                put(
+                                    JSONObject().put(
+                                        "inlineData",
+                                        JSONObject().apply {
+                                            put("mimeType", imageMimeType)
+                                            put("data", b64)
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                    )
                 }
             )
         }
